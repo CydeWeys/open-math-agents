@@ -1,1966 +1,648 @@
 import OMAStatements.S_oeis_a207168
 import Mathlib
 
-open OMA.S_oeis_a207168
+/-!
+Proof of OEIS A207168 via a 28-state poset transfer matrix `M` satisfying `(M - 1) ^ 5 = 0`.
+-/
 
-/-- Number of ways to continue a pair of rows `s`, `t` by `n` further rows. -/
-def OMA.a207168_W2 {α : Type} [Fintype α] (B : α → α → Prop) [DecidableRel B] (T : α → α → α → Prop)
-    [∀ s t u, Decidable (T s t u)] : ℕ → α → α → ℕ
-  | 0, _, _ => 1
-  | n + 1, s, t => ∑ u : α, if B t u ∧ T s t u then OMA.a207168_W2 B T n t u else 0
+section Proof_oeis_a207168
 
-/-- The chain conditions on an array with `n + 2` rows. -/
-def OMA.a207168_C {α : Type} (B : α → α → Prop) (T : α → α → α → Prop) (n : ℕ) (x : Fin (n + 2) → α) : Prop :=
-  (∀ i : Fin (n + 1), B (x i.castSucc) (x i.succ)) ∧
-    (∀ i : Fin n, T (x i.castSucc.castSucc) (x i.succ.castSucc) (x i.succ.succ))
+open Finset
 
-instance OMA.a207168_decC {α : Type} (B : α → α → Prop) [DecidableRel B] (T : α → α → α → Prop)
-    [∀ s t u, Decidable (T s t u)] (n : ℕ) (x : Fin (n + 2) → α) : Decidable (OMA.a207168_C B T n x) :=
-  inferInstanceAs (Decidable ((∀ i : Fin (n + 1), B (x i.castSucc) (x i.succ)) ∧
-    (∀ i : Fin n, T (x i.castSucc.castSucc) (x i.succ.castSucc) (x i.succ.succ))))
+/-! ### Bit-packing of 7-bit rows and characterization of `avoids` -/
 
-theorem OMA.a207168_Ccons {α : Type} (B : α → α → Prop) (T : α → α → α → Prop) (n : ℕ) (a : α)
-    (y : Fin (n + 2) → α) :
-    OMA.a207168_C B T (n + 1) (Fin.cons a y) ↔ B a (y 0) ∧ T a (y 0) (y 1) ∧ OMA.a207168_C B T n y := by
-  unfold OMA.a207168_C
-  rw [Fin.forall_fin_succ, Fin.forall_fin_succ (P := fun i : Fin (n + 1) =>
-    T ((Fin.cons a y : Fin (n + 3) → α) i.castSucc.castSucc) ((Fin.cons a y : Fin (n + 3) → α) i.succ.castSucc)
-      ((Fin.cons a y : Fin (n + 3) → α) i.succ.succ))]
-  simp only [Fin.castSucc_zero, Fin.cons_zero, Fin.cons_succ, ← Fin.succ_castSucc, Fin.succ_zero_eq_one]
+private def encRow (r : Fin 7 → Fin 2) : Fin 128 :=
+  ⟨(r 0).val + 2 * (r 1).val + 4 * (r 2).val + 8 * (r 3).val +
+      16 * (r 4).val + 32 * (r 5).val + 64 * (r 6).val, by
+    have h0 := (r 0).isLt
+    have h1 := (r 1).isLt
+    have h2 := (r 2).isLt
+    have h3 := (r 3).isLt
+    have h4 := (r 4).isLt
+    have h5 := (r 5).isLt
+    have h6 := (r 6).isLt
+    omega⟩
+
+private def decRow (k : Fin 128) (j : Fin 7) : Fin 2 :=
+  ⟨(k.val / 2 ^ j.val) % 2, Nat.mod_lt _ (by omega)⟩
+
+private lemma decRow_encRow (r : Fin 7 → Fin 2) : decRow (encRow r) = r := by
+  funext j
+  have h0 := (r 0).isLt
+  have h1 := (r 1).isLt
+  have h2 := (r 2).isLt
+  have h3 := (r 3).isLt
+  have h4 := (r 4).isLt
+  have h5 := (r 5).isLt
+  have h6 := (r 6).isLt
+  fin_cases j <;> apply Fin.ext <;> dsimp [decRow, encRow] <;> norm_num <;> omega
+
+private lemma encRow_decRow (k : Fin 128) : encRow (decRow k) = k := by
+  apply Fin.ext
+  have hk := k.isLt
+  dsimp [encRow, decRow]
+  norm_num
+  omega
+
+private def validTriple (a b c : ℕ) : Bool :=
+  (a != 0 || b != 0 || c != 0) && (a != 1 || b != 0 || c != 1)
+
+private lemma validTriple_eq_true_iff (a b c : ℕ) :
+    validTriple a b c = true ↔ (a, b, c) ≠ (0, 0, 0) ∧ (a, b, c) ≠ (1, 0, 1) := by
+  simp only [validTriple, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq, Prod.mk.injEq]
+  tauto
+
+private def validRow (r : Fin 7 → Fin 2) : Bool :=
+  (List.finRange 5).all fun j =>
+    validTriple (r ⟨j.val, by omega⟩).val (r ⟨j.val + 1, by omega⟩).val
+      (r ⟨j.val + 2, by omega⟩).val
+
+private lemma validRow_eq_true_iff (r : Fin 7 → Fin 2) :
+    validRow r = true ↔ ∀ j : Fin 5,
+      ((r ⟨j.val, by omega⟩).val, (r ⟨j.val + 1, by omega⟩).val,
+          (r ⟨j.val + 2, by omega⟩).val) ≠ (0, 0, 0) ∧
+        ((r ⟨j.val, by omega⟩).val, (r ⟨j.val + 1, by omega⟩).val,
+          (r ⟨j.val + 2, by omega⟩).val) ≠ (1, 0, 1) := by
+  simp [validRow, List.all_eq_true, validTriple_eq_true_iff]
+
+private def vList : List (Fin 128) :=
+  [18, 19, 25, 28, 30, 31, 36, 38, 39, 50, 51, 57, 60, 62, 63,
+    73, 76, 78, 79, 100, 102, 103, 114, 115, 121, 124, 126, 127]
+
+private def vIdx (u : Fin 28) : Fin 128 :=
+  vList[u.val]'(by simp [vList])
+
+private def row28 (u : Fin 28) : Fin 7 → Fin 2 :=
+  decRow (vIdx u)
+
+private lemma row28_valid_all :
+    (List.finRange 28).all (fun u => validRow (row28 u)) = true := by
+  decide
+
+private lemma row28_valid : ∀ u : Fin 28, validRow (row28 u) = true :=
+  fun u => (List.all_eq_true.mp row28_valid_all) u (List.mem_finRange u)
+
+private lemma vIdx_inj_all :
+    (List.finRange 28).all
+      (fun u => (List.finRange 28).all fun v => !(vIdx u == vIdx v) || (u == v)) = true := by
+  decide
+
+private lemma vIdx_inj : Function.Injective vIdx := by
+  intro u v huv
+  have h := List.all_eq_true.mp
+    ((List.all_eq_true.mp vIdx_inj_all) u (List.mem_finRange u)) v (List.mem_finRange v)
+  simpa [huv] using h
+
+private lemma row28_inj : Function.Injective row28 := by
+  intro u v huv
+  apply vIdx_inj
+  rw [← encRow_decRow (vIdx u), ← encRow_decRow (vIdx v)]
+  exact congrArg encRow huv
+
+private lemma valid128_surj_all :
+    (List.finRange 128).all
+      (fun k => !validRow (decRow k) || (List.finRange 28).any fun u => vIdx u == k) = true := by
+  decide
+
+private lemma valid128_surj :
+    ∀ k : Fin 128, validRow (decRow k) = true → ∃ u : Fin 28, vIdx u = k := by
+  intro k hk
+  have h := List.all_eq_true.mp valid128_surj_all k (List.mem_finRange k)
+  simp only [hk, Bool.not_true, Bool.false_or, List.any_eq_true, List.mem_finRange, true_and,
+    beq_iff_eq] at h
+  exact h
+
+private lemma row28_surj (r : Fin 7 → Fin 2) (hr : validRow r = true) :
+    ∃ u : Fin 28, row28 u = r := by
+  have hr' : validRow (decRow (encRow r)) = true := by simpa [decRow_encRow] using hr
+  obtain ⟨u, hu⟩ := valid128_surj (encRow r) hr'
+  exact ⟨u, by dsimp [row28]; rw [hu, decRow_encRow]⟩
+
+private noncomputable def validEquiv : { r : Fin 7 → Fin 2 // validRow r = true } ≃ Fin 28 :=
+  (Equiv.ofBijective (fun u => ⟨row28 u, row28_valid u⟩)
+    ⟨fun _ _ h => row28_inj (congrArg Subtype.val h),
+     fun ⟨r, hr⟩ => let ⟨u, hu⟩ := row28_surj r hr; ⟨u, Subtype.ext hu⟩⟩).symm
+
+private def leRow (v u : Fin 7 → Fin 2) : Prop :=
+  ∀ j : Fin 7, (v j).val ≤ (u j).val
+
+private def le28 (v u : Fin 28) : Bool :=
+  (List.finRange 7).all fun j => Nat.ble (row28 v j).val (row28 u j).val
+
+private lemma le28_eq_true_iff (v u : Fin 28) :
+    le28 v u = true ↔ leRow (row28 v) (row28 u) := by
+  simp [le28, leRow, List.all_eq_true, Nat.ble_eq]
+
+private lemma triple_avoid_iff (a b c : Fin 2) :
+    ((a.val, b.val, c.val) ≠ (0, 0, 1) ∧ (a.val, b.val, c.val) ≠ (1, 0, 1)) ↔
+      c.val ≤ b.val := by
+  have ha := a.isLt
+  have hb := b.isLt
+  have hc := c.isLt
+  simp only [ne_eq, Prod.mk.injEq]
+  omega
+
+private lemma get_eq_val {r : ℕ} (x : Fin r → Fin 7 → Fin 2) {i j : ℕ}
+    (hi : i < r) (hj : j < 7) :
+    OMA.S_oeis_a207168.get x i j = (x ⟨i, hi⟩ ⟨j, hj⟩).val :=
+  dif_pos ⟨hi, hj⟩
+
+private lemma avoids_one_iff (x : Fin 1 → Fin 7 → Fin 2) :
+    OMA.S_oeis_a207168.avoids x = true ↔ validRow (x 0) = true := by
+  simp only [OMA.S_oeis_a207168.avoids, decide_eq_true_eq, Nat.reduceSub, validRow_eq_true_iff]
   constructor
-  · rintro ⟨⟨h1, h2⟩, h3, h4⟩
-    exact ⟨h1, h3, h2, h4⟩
-  · rintro ⟨h1, h3, h2, h4⟩
-    exact ⟨⟨h1, h2⟩, h3, h4⟩
-
-theorem OMA.a207168_V2 {α : Type} [Fintype α] [DecidableEq α] (B : α → α → Prop) [DecidableRel B]
-    (T : α → α → α → Prop) [∀ s t u, Decidable (T s t u)] (n : ℕ) :
-    ∀ s t : α, (∑ x : Fin (n + 2) → α,
-      (if x 0 = s ∧ x 1 = t ∧ OMA.a207168_C B T n x then 1 else 0)) =
-        if B s t then OMA.a207168_W2 B T n s t else 0 := by
-  induction n with
-  | zero =>
-    intro s t
-    rw [← Fintype.sum_equiv (Fin.consEquiv (fun _ : Fin 2 => α))
-      (fun p => if p.1 = s ∧ p.2 0 = t ∧ B p.1 (p.2 0) then 1 else 0)
-      (fun x => if x 0 = s ∧ x 1 = t ∧ OMA.a207168_C B T 0 x then 1 else 0)
-      (fun p => by
-        show _ = (if (Fin.cons p.1 p.2 : Fin 2 → α) 0 = s ∧ (Fin.cons p.1 p.2 : Fin 2 → α) 1 = t ∧
-          OMA.a207168_C B T 0 (Fin.cons p.1 p.2) then 1 else 0)
-        apply if_congr _ rfl rfl
-        unfold OMA.a207168_C
-        have e1 : (Fin.cons p.1 p.2 : Fin 2 → α) 1 = p.2 0 := by
-          rw [← Fin.succ_zero_eq_one, Fin.cons_succ]
-        rw [e1, Fin.cons_zero]
-        constructor
-        · rintro ⟨h1, h2, h3⟩
-          refine ⟨h1, h2, ?_, fun i => i.elim0⟩
-          intro i
-          obtain ⟨iv, hiv⟩ := i
-          have hi : iv = 0 := by omega
-          subst hi
-          simpa using h3
-        · rintro ⟨h1, h2, h3, -⟩
-          refine ⟨h1, h2, ?_⟩
-          have := h3 0
-          simpa using this)]
-    rw [Fintype.sum_prod_type]
-    rw [Finset.sum_eq_single s]
-    · dsimp only
-      rw [← Fintype.sum_equiv (Equiv.funUnique (Fin 1) α).symm
-        (fun b => if s = s ∧ b = t ∧ B s b then 1 else 0)
-        (fun y : Fin 1 → α => if s = s ∧ y 0 = t ∧ B s (y 0) then 1 else 0) (fun b => rfl)]
-      rw [Finset.sum_eq_single t]
-      · by_cases hb : B s t
-        · rw [if_pos hb, if_pos ⟨rfl, rfl, hb⟩]; rfl
-        · rw [if_neg hb, if_neg (fun h => hb h.2.2)]
-      · intro b _ hb
-        rw [if_neg (fun h => hb h.2.1)]
-      · intro h; exact absurd (Finset.mem_univ _) h
-    · intro a _ ha
-      apply Finset.sum_eq_zero
-      intro y _
-      rw [if_neg (fun h => ha h.1)]
-    · intro h; exact absurd (Finset.mem_univ _) h
-  | succ n ih =>
-    intro s t
-    rw [← Fintype.sum_equiv (Fin.consEquiv (fun _ : Fin (n + 3) => α))
-      (fun p => if p.1 = s ∧ p.2 0 = t ∧ B p.1 (p.2 0) ∧ T p.1 (p.2 0) (p.2 1) ∧ OMA.a207168_C B T n p.2 then 1 else 0)
-      (fun x => if x 0 = s ∧ x 1 = t ∧ OMA.a207168_C B T (n + 1) x then 1 else 0)
-      (fun p => by
-        show _ = (if (Fin.cons p.1 p.2 : Fin (n + 3) → α) 0 = s ∧ (Fin.cons p.1 p.2 : Fin (n + 3) → α) 1 = t ∧
-          OMA.a207168_C B T (n + 1) (Fin.cons p.1 p.2) then 1 else 0)
-        apply if_congr _ rfl rfl
-        have e1 : (Fin.cons p.1 p.2 : Fin (n + 3) → α) 1 = p.2 0 := by
-          rw [← Fin.succ_zero_eq_one, Fin.cons_succ]
-        rw [e1, Fin.cons_zero, OMA.a207168_Ccons])]
-    rw [Fintype.sum_prod_type]
-    rw [Finset.sum_eq_single s]
-    · dsimp only
-      by_cases hb : B s t
-      · rw [if_pos hb]
-        show _ = ∑ u : α, if B t u ∧ T s t u then OMA.a207168_W2 B T n t u else 0
-        have h2 : ∀ u : α, (if B t u ∧ T s t u then OMA.a207168_W2 B T n t u else 0) =
-            ∑ y : Fin (n + 2) → α,
-              (if y 0 = t ∧ y 1 = u ∧ T s t u ∧ OMA.a207168_C B T n y then 1 else 0) := by
-          intro u
-          by_cases ht : T s t u
-          · rw [← Finset.sum_congr rfl (fun y _ => (if_congr (show (y 0 = t ∧ y 1 = u ∧ OMA.a207168_C B T n y) ↔
-                (y 0 = t ∧ y 1 = u ∧ T s t u ∧ OMA.a207168_C B T n y) from
-                ⟨fun h => ⟨h.1, h.2.1, ht, h.2.2⟩, fun h => ⟨h.1, h.2.1, h.2.2.2⟩⟩) rfl rfl)), ih t u]
-            by_cases hb2 : B t u
-            · rw [if_pos hb2, if_pos ⟨hb2, ht⟩]
-            · rw [if_neg hb2, if_neg (fun h => hb2 h.1)]
-          · rw [if_neg (fun h => ht h.2)]
-            symm
-            apply Finset.sum_eq_zero
-            intro y _
-            rw [if_neg (fun h => ht h.2.2.1)]
-        rw [Finset.sum_congr rfl (fun u _ => h2 u), Finset.sum_comm]
-        apply Finset.sum_congr rfl
-        intro y _
-        rw [Finset.sum_eq_single (y 1)]
-        · apply if_congr _ rfl rfl
-          constructor
-          · rintro ⟨-, h3, -, h5, h6⟩
-            rw [h3] at h5
-            exact ⟨h3, rfl, h5, h6⟩
-          · rintro ⟨h3, -, h5, h6⟩
-            refine ⟨rfl, h3, ?_, ?_, h6⟩
-            · rw [h3]; exact hb
-            · rw [h3]; exact h5
-        · intro u _ hu
-          rw [if_neg (fun h => hu h.2.1.symm)]
-        · intro h; exact absurd (Finset.mem_univ _) h
-      · rw [if_neg hb]
-        apply Finset.sum_eq_zero
-        intro y _
-        rw [if_neg]
-        rintro ⟨-, h3, h4, -⟩
-        rw [h3] at h4
-        exact hb h4
-    · intro a _ ha
-      apply Finset.sum_eq_zero
-      intro y _
-      rw [if_neg (fun h => ha h.1)]
-    · intro h; exact absurd (Finset.mem_univ _) h
-
-/-- The number of arrays with `n + 2` rows satisfying the chain conditions. -/
-theorem OMA.a207168_bridge2 {α : Type} [Fintype α] [DecidableEq α] (B : α → α → Prop) [DecidableRel B]
-    (T : α → α → α → Prop) [∀ s t u, Decidable (T s t u)] (n : ℕ) :
-    Nat.card {x : Fin (n + 2) → α // OMA.a207168_C B T n x} =
-      ∑ s : α, ∑ t : α, if B s t then OMA.a207168_W2 B T n s t else 0 := by
-  rw [Nat.card_eq_fintype_card, Fintype.card_subtype, Finset.card_filter]
-  have h : ∀ x : Fin (n + 2) → α, (if OMA.a207168_C B T n x then 1 else 0) =
-      ∑ s : α, ∑ t : α, if x 0 = s ∧ x 1 = t ∧ OMA.a207168_C B T n x then 1 else 0 := by
-    intro x
-    rw [Finset.sum_eq_single (x 0), Finset.sum_eq_single (x 1)]
-    · apply if_congr _ rfl rfl
-      exact ⟨fun h => ⟨rfl, rfl, h⟩, fun h => h.2.2⟩
-    · intro t _ ht
-      rw [if_neg (fun h => ht h.2.1.symm)]
-    · intro h; exact absurd (Finset.mem_univ _) h
-    · intro s _ hs
-      apply Finset.sum_eq_zero
-      intro t _
-      rw [if_neg (fun h => hs h.1.symm)]
-    · intro h; exact absurd (Finset.mem_univ _) h
-  rw [Finset.sum_congr rfl (fun x _ => h x), Finset.sum_comm]
-  apply Finset.sum_congr rfl
-  intro s _
-  rw [Finset.sum_comm]
-  apply Finset.sum_congr rfl
-  intro t _
-  exact OMA.a207168_V2 B T n s t
-
-theorem OMA.a207168_adj2 {α : Type} (P : α → α → Prop) (n : ℕ) (x : Fin (n + 1) → α) :
-    (∀ i j : Fin (n + 1), (j : ℕ) = i + 1 → P (x i) (x j)) ↔ ∀ i : Fin n, P (x i.castSucc) (x i.succ) := by
-  constructor
-  · intro h i
-    exact h i.castSucc i.succ (by simp)
-  · intro h i j hij
-    have hi : i.val < n := by have := j.isLt; omega
-    have e1 : (⟨i.val, hi⟩ : Fin n).castSucc = i := Fin.ext rfl
-    have e2 : (⟨i.val, hi⟩ : Fin n).succ = j := Fin.ext (by simp [hij])
-    have h' := h ⟨i.val, hi⟩
-    rw [e1, e2] at h'
-    exact h'
-
-theorem OMA.a207168_adj3 {α : Type} (Q : α → α → α → Prop) (n : ℕ) (x : Fin (n + 2) → α) :
-    (∀ i j l : Fin (n + 2), (j : ℕ) = i + 1 → (l : ℕ) = j + 1 → Q (x i) (x j) (x l)) ↔
-      ∀ i : Fin n, Q (x i.castSucc.castSucc) (x i.succ.castSucc) (x i.succ.succ) := by
-  constructor
-  · intro h i
-    exact h i.castSucc.castSucc i.succ.castSucc i.succ.succ (by simp) (by simp)
-  · intro h i j l hij hjl
-    have hi : i.val < n := by have := l.isLt; omega
-    have e1 : (⟨i.val, hi⟩ : Fin n).castSucc.castSucc = i := Fin.ext rfl
-    have e2 : (⟨i.val, hi⟩ : Fin n).succ.castSucc = j := Fin.ext (by simp [hij])
-    have e3 : (⟨i.val, hi⟩ : Fin n).succ.succ = l := Fin.ext (by simp [hjl, hij])
-    have h' := h ⟨i.val, hi⟩
-    rw [e1, e2, e3] at h'
-    exact h'
-
-theorem OMA.a207168_card1 {α : Type} [Fintype α] (P : α → Prop) [DecidablePred P] :
-    Nat.card {x : Fin 1 → α // P (x 0)} = (Finset.univ.filter P).card := by
-  rw [Nat.card_eq_fintype_card, Fintype.card_subtype, Finset.card_filter, Finset.card_filter]
-  exact Fintype.sum_equiv (Equiv.funUnique (Fin 1) α) _ _ (fun x => rfl)
-
-/-- Uniqueness of the digits in base `2 ^ 32`. -/
-theorem OMA.a207168_dig (k : ℕ) : ∀ (c m : ℕ → ℕ), (∀ j, j < k → c j < 4294967296) → (∀ j, j < k → m j < 4294967296) →
-    (∑ j ∈ Finset.range k, c j * 4294967296 ^ j) = (∑ j ∈ Finset.range k, m j * 4294967296 ^ j) →
-    ∀ j, j < k → c j = m j := by
-  induction k with
-  | zero =>
-    intro c m _ _ _ j hj
-    omega
-  | succ k ih =>
-    intro c m hc hm h j hj
-    rw [Finset.sum_range_succ', Finset.sum_range_succ'] at h
-    have e1 : ∀ f : ℕ → ℕ, (∑ j ∈ Finset.range k, f (j + 1) * 4294967296 ^ (j + 1)) =
-        4294967296 * ∑ j ∈ Finset.range k, f (j + 1) * 4294967296 ^ j := by
-      intro f
-      rw [Finset.mul_sum]
-      apply Finset.sum_congr rfl
-      intro j _
-      ring
-    rw [e1 c, e1 m, pow_zero, mul_one, mul_one] at h
-    have hc0 := hc 0 (by omega)
-    have hm0 := hm 0 (by omega)
-    have h0 : c 0 = m 0 := by
-      generalize (∑ j ∈ Finset.range k, c (j + 1) * 4294967296 ^ j) = Sc at h
-      generalize (∑ j ∈ Finset.range k, m (j + 1) * 4294967296 ^ j) = Sm at h
-      omega
-    have hrest : (∑ j ∈ Finset.range k, c (j + 1) * 4294967296 ^ j) =
-        ∑ j ∈ Finset.range k, m (j + 1) * 4294967296 ^ j := by
-      generalize (∑ j ∈ Finset.range k, c (j + 1) * 4294967296 ^ j) = Sc at h
-      generalize (∑ j ∈ Finset.range k, m (j + 1) * 4294967296 ^ j) = Sm at h
-      omega
-    rcases j with _ | j
-    · exact h0
-    · exact ih (fun j => c (j + 1)) (fun j => m (j + 1)) (fun j hj => hc (j + 1) (by omega))
-        (fun j hj => hm (j + 1) (by omega)) hrest j (by omega)
-
-/-- A sum of powers indexed by classes, regrouped by class. -/
-theorem OMA.a207168_regroup {β : Type} (S : Finset β) (g : β → ℕ) (p : β → Prop) [DecidablePred p] (k : ℕ)
-    (hg : ∀ u ∈ S, g u < k) (f : ℕ → ℕ) :
-    (∑ u ∈ S, if p u then f (g u) else 0) =
-      ∑ j ∈ Finset.range k, (S.filter (fun u => g u = j ∧ p u)).card * f j := by
-  rw [← Finset.sum_fiberwise_of_maps_to (g := g) (t := Finset.range k) (fun u hu => Finset.mem_range.mpr (hg u hu))]
-  apply Finset.sum_congr rfl
-  intro j _
-  rw [← Finset.filter_filter, Finset.card_filter, Finset.sum_mul]
-  apply Finset.sum_congr rfl
-  intro u hu
-  rw [(Finset.mem_filter.mp hu).2]
-  split_ifs <;> simp
-
-/-- Entry `j` of a row (`0` outside the row). -/
-def OMA.a207168_g (u : Fin 7 → Fin 2) (j : ℕ) : ℕ := if h : j < 7 then (u ⟨j, h⟩ : ℕ) else 0
-
-/-- A row avoids the two horizontal patterns. -/
-def OMA.a207168_Row (u : Fin 7 → Fin 2) : Prop :=
-  ∀ j < 7 - 2, (OMA.a207168_g u j, OMA.a207168_g u (j + 1), OMA.a207168_g u (j + 2)) ≠ (0, 0, 0) ∧ (OMA.a207168_g u j, OMA.a207168_g u (j + 1), OMA.a207168_g u (j + 2)) ≠ (1, 0, 1)
-
-/-- Three consecutive rows avoid the two vertical patterns in every column. -/
-def OMA.a207168_T (u v w : Fin 7 → Fin 2) : Prop :=
-  ∀ j < 7, (OMA.a207168_g u j, OMA.a207168_g v j, OMA.a207168_g w j) ≠ (0, 0, 1) ∧ (OMA.a207168_g u j, OMA.a207168_g v j, OMA.a207168_g w j) ≠ (1, 0, 1)
-
-instance OMA.a207168_dRow (u : Fin 7 → Fin 2) : Decidable (OMA.a207168_Row u) :=
-  inferInstanceAs (Decidable (∀ j < 7 - 2, (OMA.a207168_g u j, OMA.a207168_g u (j + 1), OMA.a207168_g u (j + 2)) ≠ (0, 0, 0) ∧ (OMA.a207168_g u j, OMA.a207168_g u (j + 1), OMA.a207168_g u (j + 2)) ≠ (1, 0, 1)))
-
-instance OMA.a207168_dT (u v w : Fin 7 → Fin 2) : Decidable (OMA.a207168_T u v w) :=
-  inferInstanceAs (Decidable (∀ j < 7, (OMA.a207168_g u j, OMA.a207168_g v j, OMA.a207168_g w j) ≠ (0, 0, 1) ∧ (OMA.a207168_g u j, OMA.a207168_g v j, OMA.a207168_g w j) ≠ (1, 0, 1)))
-
-/-- Compatibility of two consecutive rows (with the row conditions). -/
-abbrev OMA.a207168_B (u v : Fin 7 → Fin 2) : Prop := OMA.a207168_Row u ∧ OMA.a207168_Row v
-
-theorem OMA.a207168_hget {L : ℕ} (x : Fin L → Fin 7 → Fin 2) (i : Fin L) (j : ℕ) : get x i.val j = OMA.a207168_g (x i) j := by
-  unfold OMA.S_oeis_a207168.get OMA.a207168_g
-  by_cases hj : j < 7
-  · rw [dif_pos ⟨i.isLt, hj⟩, dif_pos hj]
-  · rw [dif_neg (fun h => hj h.2), dif_neg hj]
-
-theorem OMA.a207168_avH {L : ℕ} (x : Fin L → Fin 7 → Fin 2) :
-    (∀ i < L, ∀ j < 7 - 2, (get x i j, get x i (j + 1), get x i (j + 2)) ≠ (0, 0, 0) ∧ (get x i j, get x i (j + 1), get x i (j + 2)) ≠ (1, 0, 1)) ↔ ∀ i : Fin L, OMA.a207168_Row (x i) := by
-  constructor
-  · intro h i j hj
-    have h1 := h i.val i.isLt j hj
-    rw [OMA.a207168_hget x i j, OMA.a207168_hget x i (j + 1), OMA.a207168_hget x i (j + 2)] at h1
+  · intro h j
+    have h1 := h.1 0 (by omega) j.val (by omega)
+    rw [get_eq_val x (by omega) (by omega), get_eq_val x (by omega) (by omega),
+      get_eq_val x (by omega) (by omega)] at h1
     exact h1
-  · intro h i hi j hj
-    have h1 := h ⟨i, hi⟩ j hj
-    have e : ∀ j, get x i j = OMA.a207168_g (x ⟨i, hi⟩) j := fun j => OMA.a207168_hget x ⟨i, hi⟩ j
-    rw [e j, e (j + 1), e (j + 2)]
+  · intro h
+    refine ⟨fun i hi j hj => ?_, fun i hi => by omega⟩
+    have hi0 : i = 0 := by omega
+    subst hi0
+    have h1 := h ⟨j, hj⟩
+    rw [get_eq_val x hi (by omega), get_eq_val x hi (by omega),
+      get_eq_val x hi (by omega)]
     exact h1
 
-theorem OMA.a207168_avV (n : ℕ) (x : Fin (n + 2) → Fin 7 → Fin 2) :
-    (∀ i < n + 2 - 2, ∀ j < 7, (get x i j, get x (i + 1) j, get x (i + 2) j) ≠ (0, 0, 1) ∧ (get x i j, get x (i + 1) j, get x (i + 2) j) ≠ (1, 0, 1)) ↔
-      ∀ i : Fin n, OMA.a207168_T (x i.castSucc.castSucc) (x i.succ.castSucc) (x i.succ.succ) := by
-  constructor
-  · intro h i j hj
-    have h1 := h i.val (by have := i.isLt; omega) j hj
-    have e0 := OMA.a207168_hget x i.castSucc.castSucc j
-    have e1 := OMA.a207168_hget x i.succ.castSucc j
-    have e2 := OMA.a207168_hget x i.succ.succ j
-    rw [show (i.castSucc.castSucc : Fin (n + 2)).val = i.val by simp] at e0
-    rw [show (i.succ.castSucc : Fin (n + 2)).val = i.val + 1 by simp] at e1
-    rw [show (i.succ.succ : Fin (n + 2)).val = i.val + 2 by simp <;> omega] at e2
-    rw [e0, e1, e2] at h1
-    exact h1
-  · intro h i hi j hj
-    have hi' : i < n := by omega
-    have h1 := h ⟨i, hi'⟩ j hj
-    have e0 := OMA.a207168_hget x (⟨i, hi'⟩ : Fin n).castSucc.castSucc j
-    have e1 := OMA.a207168_hget x (⟨i, hi'⟩ : Fin n).succ.castSucc j
-    have e2 := OMA.a207168_hget x (⟨i, hi'⟩ : Fin n).succ.succ j
-    rw [show ((⟨i, hi'⟩ : Fin n).castSucc.castSucc : Fin (n + 2)).val = i by simp] at e0
-    rw [show ((⟨i, hi'⟩ : Fin n).succ.castSucc : Fin (n + 2)).val = i + 1 by simp] at e1
-    rw [show ((⟨i, hi'⟩ : Fin n).succ.succ : Fin (n + 2)).val = i + 2 by simp <;> omega] at e2
-    rw [e0, e1, e2]
-    exact h1
-
-theorem OMA.a207168_good (n : ℕ) (x : Fin (n + 2) → Fin 7 → Fin 2) :
-    avoids x = true ↔ OMA.a207168_C OMA.a207168_B OMA.a207168_T n x := by
-  unfold avoids OMA.a207168_C
-  rw [decide_eq_true_iff]
+private lemma avoids_add_two_iff (m : ℕ) (x : Fin (m + 2) → Fin 7 → Fin 2) :
+    OMA.S_oeis_a207168.avoids x = true ↔
+      (∀ i : Fin (m + 2), validRow (x i) = true) ∧
+        ∀ i : Fin m, leRow (x i.succ.succ) (x i.castSucc.succ) := by
+  simp only [OMA.S_oeis_a207168.avoids, decide_eq_true_eq, Nat.reduceSub, Nat.add_sub_cancel]
   constructor
   · rintro ⟨hh, hv⟩
-    have hh' := (OMA.a207168_avH x).mp hh
-    exact ⟨fun i => ⟨hh' _, hh' _⟩, (OMA.a207168_avV n x).mp hv⟩
-  · rintro ⟨hb, hv⟩
-    refine ⟨(OMA.a207168_avH x).mpr ?_, (OMA.a207168_avV n x).mpr hv⟩
-    intro i
-    refine Fin.cases ?_ (fun j => ?_) i
-    · have h0 := (hb 0).1
-      simpa using h0
-    · exact (hb j).2
+    refine ⟨fun i => (validRow_eq_true_iff (x i)).mpr (fun j => ?_), fun i j => ?_⟩
+    · have h1 := hh i.val i.isLt j.val (by omega)
+      rw [get_eq_val x i.isLt (by omega), get_eq_val x i.isLt (by omega),
+        get_eq_val x i.isLt (by omega)] at h1
+      exact h1
+    · have h1 := hv i.val i.isLt j.val j.isLt
+      rw [get_eq_val x (by omega) j.isLt, get_eq_val x (by omega) j.isLt,
+        get_eq_val x (by omega) j.isLt] at h1
+      exact (triple_avoid_iff _ _ _).mp h1
+  · rintro ⟨hh, hv⟩
+    refine ⟨fun i hi j hj => ?_, fun i hi j hj => ?_⟩
+    · have h1 := (validRow_eq_true_iff (x ⟨i, hi⟩)).mp (hh ⟨i, hi⟩) ⟨j, hj⟩
+      rw [get_eq_val x hi (by omega), get_eq_val x hi (by omega),
+        get_eq_val x hi (by omega)]
+      exact h1
+    · have h1 := hv ⟨i, hi⟩ ⟨j, hj⟩
+      rw [get_eq_val x (by omega) hj, get_eq_val x (by omega) hj,
+        get_eq_val x (by omega) hj]
+      exact (triple_avoid_iff _ _ _).mpr h1
 
-/-- Bit tables of the compatible pairs of rows, one number per first row. -/
-def OMA.a207168_tBL : List ℕ := [0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0x0, 0x0, 0x0, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0x0, 0x0, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0x0, 0x0, 0x0, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0x0, 0x0, 0x0, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0x0, 0xd20c00d00000d200d20c00d0d20c0000, 0xd20c00d00000d200d20c00d0d20c0000]
-
-/-- Tables of the classes of the pairs of rows, one number per first row, eight bits per second row. -/
-def OMA.a207168_ctL : List ℕ := [0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0x0, 0x0, 0x0, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0x0, 0x0, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0x0, 0x0, 0x0, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0x0, 0x0, 0x0, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0x0, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000, 0xb08000400000900000000000a05000000000000000000000a06000200000000000000000000000000000000000000000902000100000100000000000000000008070003000002000000000006020000000000000000000005020001000000000403000100000100000000000201000000000000000000000000000000000000]
-
-/-- The class of a pair of consecutive rows. -/
-def OMA.a207168_clsT (v0 v1 v2 v3 v4 v5 v6 u0 u1 u2 u3 u4 u5 u6 : Fin 2) : ℕ :=
-  (OMA.a207168_ctL.getD (((((((v0.val) * 2 + v1.val) * 2 + v2.val) * 2 + v3.val) * 2 + v4.val) * 2 + v5.val) * 2 + v6.val) 0 >>> (8 * (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val))) % 256
-
-def OMA.a207168_cls (s t : Fin 7 → Fin 2) : ℕ :=
-  OMA.a207168_clsT (s 0) (s 1) (s 2) (s 3) (s 4) (s 5) (s 6) (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-
-def OMA.a207168_M : List (List ℕ) := [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0], [0, 3, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0], [0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0], [0, 1, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0], [0, 3, 2, 2, 0, 0, 0, 1, 0, 0, 0, 0], [0, 4, 4, 2, 1, 1, 1, 1, 1, 0, 0, 0], [0, 2, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0], [0, 1, 2, 0, 0, 1, 1, 0, 0, 0, 1, 0], [0, 6, 6, 2, 2, 2, 2, 1, 2, 2, 2, 1]]
-
-def OMA.a207168_sz : List ℕ := [0, 168, 168, 56, 56, 56, 56, 28, 56, 56, 56, 28]
-
-def OMA.a207168_e (α : Type) : (Fin 7 → α) ≃ α × α × α × α × α × α × α where
-  toFun f := (f 0, f 1, f 2, f 3, f 4, f 5, f 6)
-  invFun p := ![p.1, p.2.1, p.2.2.1, p.2.2.2.1, p.2.2.2.2.1, p.2.2.2.2.2.1, p.2.2.2.2.2.2]
-  left_inv f := by
+private noncomputable def avoidsAddTwoEquiv (m : ℕ) :
+    { x : Fin (m + 2) → Fin 7 → Fin 2 // OMA.S_oeis_a207168.avoids x = true } ≃
+      Fin 28 × { f : Fin (m + 1) → Fin 28 //
+        ∀ i : Fin m, le28 (f i.succ) (f i.castSucc) = true } where
+  toFun x :=
+    let hx := (avoids_add_two_iff m x.1).mp x.2
+    (validEquiv ⟨x.1 0, hx.1 0⟩,
+      ⟨fun k => validEquiv ⟨x.1 k.succ, hx.1 k.succ⟩, fun i => by
+        rw [le28_eq_true_iff]
+        have hsub : ∀ r hr, row28 (validEquiv ⟨r, hr⟩) = r := by
+          intro r hr
+          exact congrArg Subtype.val (validEquiv.symm_apply_apply ⟨r, hr⟩)
+        simpa [hsub] using hx.2 i⟩)
+  invFun p :=
+    ⟨Fin.cons (row28 p.1) (fun k => row28 (p.2.1 k)),
+      (avoids_add_two_iff m _).mpr ⟨fun i => by
+        cases i using Fin.cases with
+        | zero => simp [row28_valid]
+        | succ k => simp [row28_valid],
+        fun i => by
+          simpa [Fin.cons_succ] using (le28_eq_true_iff _ _).mp (p.2.2 i)⟩⟩
+  left_inv x := by
+    apply Subtype.ext
     funext i
-    fin_cases i <;> rfl
-  right_inv p := rfl
-
-theorem OMA.a207168_eta (s : Fin 7 → Fin 2) : s = ![s 0, s 1, s 2, s 3, s 4, s 5, s 6] := by
-  funext i
-  fin_cases i <;> rfl
-
-theorem OMA.a207168_sumT (F : (Fin 7 → Fin 2) → ℕ) :
-    (∑ t : Fin 7 → Fin 2, F t) = ∑ u0 : Fin 2, ∑ u1 : Fin 2, ∑ u2 : Fin 2, ∑ u3 : Fin 2, ∑ u4 : Fin 2, ∑ u5 : Fin 2, ∑ u6 : Fin 2, F ![u0, u1, u2, u3, u4, u5, u6] := by
-  rw [← Fintype.sum_equiv (OMA.a207168_e (Fin 2)).symm
-    (fun p => F ![p.1, p.2.1, p.2.2.1, p.2.2.2.1, p.2.2.2.2.1, p.2.2.2.2.2.1, p.2.2.2.2.2.2]) F (fun p => rfl)]
-  simp only [Fintype.sum_prod_type]
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_hB : ∀ v0 v1 v2 v3 v4 v5 v6 u0 u1 u2 u3 u4 u5 u6 : Fin 2,
-    OMA.a207168_B ![v0, v1, v2, v3, v4, v5, v6] ![u0, u1, u2, u3, u4, u5, u6] ↔ Nat.testBit (OMA.a207168_tBL.getD (((((((v0.val) * 2 + v1.val) * 2 + v2.val) * 2 + v3.val) * 2 + v4.val) * 2 + v5.val) * 2 + v6.val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_cltT : ∀ v0 v1 v2 v3 v4 v5 v6 u0 u1 u2 u3 u4 u5 u6 : Fin 2, OMA.a207168_clsT v0 v1 v2 v3 v4 v5 v6 u0 u1 u2 u3 u4 u5 u6 < 12 := by
-  decide +kernel
-
-/-- For each class, its row of the class matrix as one number in base `2 ^ 32`. -/
-def OMA.a207168_R : List ℕ := [0x0, 0x100000000, 0x10000000100000000, 0x1000000000000000200000000, 0x100000001000000010000000300000000, 0x10000000000000000000000010000000100000000, 0x1000000000000000000000000000000020000000100000000, 0x100000000000000000000000000000002000000020000000300000000, 0x10000000100000001000000010000000100000002000000040000000400000000, 0x1000000000000000000000000000000000000000000000000000000010000000200000000, 0x100000000000000000000000000000001000000010000000000000000000000020000000100000000, 0x10000000200000002000000020000000100000002000000020000000200000002000000060000000600000000]
-
-def OMA.a207168_SZ : ℕ := 0x1c0000003800000038000000380000001c00000038000000380000003800000038000000a8000000a800000000
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_hR : ∀ c : Fin 12, OMA.a207168_R.getD c.val 0 =
-    ∑ j ∈ Finset.range 12, (OMA.a207168_M.getD (c.val) []).getD (j) 0 * 4294967296 ^ j := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_hMlt : ∀ c j : Fin 12, (OMA.a207168_M.getD (c.val) []).getD (j.val) 0 < 4294967296 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_hSZ : OMA.a207168_SZ = ∑ j ∈ Finset.range 12, OMA.a207168_sz.getD j 0 * 4294967296 ^ j := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_hszlt : ∀ j : Fin 12, OMA.a207168_sz.getD j.val 0 < 4294967296 := by
-  decide +kernel
-
-theorem OMA.a207168_cardA : Fintype.card (Fin 7 → Fin 2) = 128 := by
-  simp
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0000000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0000001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0000010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0000011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0000100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0000101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0000110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0000111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0001000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0001001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0001010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0001011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0001100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0001101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0001110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0001111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0010000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0010001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0010010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0010011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0010100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0010101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0010110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0010111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0011000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0011001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0011010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0011011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0011100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0011101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0011110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0011111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0100000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0100001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0100010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0100011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0100100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0100101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0100110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0100111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0101000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0101001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0101010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0101011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0101100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0101101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0101110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0101111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0110000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0110001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0110010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0110011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0110100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0110101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0110110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0110111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0111000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0111001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0111010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0111011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0111100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0111101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0111110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE0111111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1000000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1000001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1000010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1000011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1000100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1000101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1000110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1000111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1001000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1001001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1001010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1001011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1001100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1001101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1001110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1001111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1010000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1010001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1010010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1010011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1010100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1010101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1010110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1010111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1011000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1011001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1011010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1011011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1011100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1011101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1011110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1011111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1100000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1100001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1100010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1100011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1100100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1100101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1100110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1100111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1101000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1101001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1101010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1101011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1101100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1101101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1101110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1101111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1110000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1110001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1110010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1110011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1110100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1110101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1110110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1110111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1111000 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1111001 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1111010 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1111011 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1111100 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1111101 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1111110 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (0 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (0 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (0 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_nbE1111111 : ∀ u0 u1 u2 u3 u4 u5 u6 : Fin 2, Nat.testBit (OMA.a207168_tBL.getD ((((((((1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) * 2 + (1 : Fin 2).val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true →
-    (∑ w0 : Fin 2, ∑ w1 : Fin 2, ∑ w2 : Fin 2, ∑ w3 : Fin 2, ∑ w4 : Fin 2, ∑ w5 : Fin 2, ∑ w6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) 0) (((((((w0.val) * 2 + w1.val) * 2 + w2.val) * 2 + w3.val) * 2 + w4.val) * 2 + w5.val) * 2 + w6.val) = true ∧ OMA.a207168_T ![(1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2), (1 : Fin 2)] ![u0, u1, u2, u3, u4, u5, u6] ![w0, w1, w2, w3, w4, w5, w6] then 4294967296 ^ (OMA.a207168_clsT u0 u1 u2 u3 u4 u5 u6 w0 w1 w2 w3 w4 w5 w6) else 0)) =
-      OMA.a207168_R.getD (OMA.a207168_clsT (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) (1 : Fin 2) u0 u1 u2 u3 u4 u5 u6) 0 := by
-  decide +kernel
-
-set_option maxHeartbeats 400000000 in
-theorem OMA.a207168_nbE (s t : Fin 7 → Fin 2) (hb : OMA.a207168_B s t) :
-    (∑ u : Fin 7 → Fin 2, if OMA.a207168_B t u ∧ OMA.a207168_T s t u then 4294967296 ^ (OMA.a207168_cls t u) else 0) =
-      OMA.a207168_R.getD (OMA.a207168_cls s t) 0 := by
-  rw [OMA.a207168_sumT]
-  rw [OMA.a207168_eta s, OMA.a207168_eta t] at hb ⊢
-  simp (maxSteps := 100000000) only [OMA.a207168_hB] at hb ⊢
-  have h0000000 := OMA.a207168_nbE0000000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0000001 := OMA.a207168_nbE0000001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0000010 := OMA.a207168_nbE0000010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0000011 := OMA.a207168_nbE0000011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0000100 := OMA.a207168_nbE0000100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0000101 := OMA.a207168_nbE0000101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0000110 := OMA.a207168_nbE0000110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0000111 := OMA.a207168_nbE0000111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0001000 := OMA.a207168_nbE0001000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0001001 := OMA.a207168_nbE0001001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0001010 := OMA.a207168_nbE0001010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0001011 := OMA.a207168_nbE0001011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0001100 := OMA.a207168_nbE0001100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0001101 := OMA.a207168_nbE0001101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0001110 := OMA.a207168_nbE0001110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0001111 := OMA.a207168_nbE0001111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0010000 := OMA.a207168_nbE0010000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0010001 := OMA.a207168_nbE0010001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0010010 := OMA.a207168_nbE0010010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0010011 := OMA.a207168_nbE0010011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0010100 := OMA.a207168_nbE0010100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0010101 := OMA.a207168_nbE0010101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0010110 := OMA.a207168_nbE0010110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0010111 := OMA.a207168_nbE0010111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0011000 := OMA.a207168_nbE0011000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0011001 := OMA.a207168_nbE0011001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0011010 := OMA.a207168_nbE0011010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0011011 := OMA.a207168_nbE0011011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0011100 := OMA.a207168_nbE0011100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0011101 := OMA.a207168_nbE0011101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0011110 := OMA.a207168_nbE0011110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0011111 := OMA.a207168_nbE0011111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0100000 := OMA.a207168_nbE0100000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0100001 := OMA.a207168_nbE0100001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0100010 := OMA.a207168_nbE0100010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0100011 := OMA.a207168_nbE0100011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0100100 := OMA.a207168_nbE0100100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0100101 := OMA.a207168_nbE0100101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0100110 := OMA.a207168_nbE0100110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0100111 := OMA.a207168_nbE0100111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0101000 := OMA.a207168_nbE0101000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0101001 := OMA.a207168_nbE0101001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0101010 := OMA.a207168_nbE0101010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0101011 := OMA.a207168_nbE0101011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0101100 := OMA.a207168_nbE0101100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0101101 := OMA.a207168_nbE0101101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0101110 := OMA.a207168_nbE0101110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0101111 := OMA.a207168_nbE0101111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0110000 := OMA.a207168_nbE0110000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0110001 := OMA.a207168_nbE0110001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0110010 := OMA.a207168_nbE0110010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0110011 := OMA.a207168_nbE0110011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0110100 := OMA.a207168_nbE0110100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0110101 := OMA.a207168_nbE0110101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0110110 := OMA.a207168_nbE0110110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0110111 := OMA.a207168_nbE0110111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0111000 := OMA.a207168_nbE0111000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0111001 := OMA.a207168_nbE0111001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0111010 := OMA.a207168_nbE0111010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0111011 := OMA.a207168_nbE0111011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0111100 := OMA.a207168_nbE0111100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0111101 := OMA.a207168_nbE0111101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0111110 := OMA.a207168_nbE0111110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h0111111 := OMA.a207168_nbE0111111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1000000 := OMA.a207168_nbE1000000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1000001 := OMA.a207168_nbE1000001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1000010 := OMA.a207168_nbE1000010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1000011 := OMA.a207168_nbE1000011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1000100 := OMA.a207168_nbE1000100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1000101 := OMA.a207168_nbE1000101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1000110 := OMA.a207168_nbE1000110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1000111 := OMA.a207168_nbE1000111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1001000 := OMA.a207168_nbE1001000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1001001 := OMA.a207168_nbE1001001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1001010 := OMA.a207168_nbE1001010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1001011 := OMA.a207168_nbE1001011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1001100 := OMA.a207168_nbE1001100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1001101 := OMA.a207168_nbE1001101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1001110 := OMA.a207168_nbE1001110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1001111 := OMA.a207168_nbE1001111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1010000 := OMA.a207168_nbE1010000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1010001 := OMA.a207168_nbE1010001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1010010 := OMA.a207168_nbE1010010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1010011 := OMA.a207168_nbE1010011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1010100 := OMA.a207168_nbE1010100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1010101 := OMA.a207168_nbE1010101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1010110 := OMA.a207168_nbE1010110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1010111 := OMA.a207168_nbE1010111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1011000 := OMA.a207168_nbE1011000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1011001 := OMA.a207168_nbE1011001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1011010 := OMA.a207168_nbE1011010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1011011 := OMA.a207168_nbE1011011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1011100 := OMA.a207168_nbE1011100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1011101 := OMA.a207168_nbE1011101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1011110 := OMA.a207168_nbE1011110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1011111 := OMA.a207168_nbE1011111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1100000 := OMA.a207168_nbE1100000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1100001 := OMA.a207168_nbE1100001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1100010 := OMA.a207168_nbE1100010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1100011 := OMA.a207168_nbE1100011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1100100 := OMA.a207168_nbE1100100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1100101 := OMA.a207168_nbE1100101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1100110 := OMA.a207168_nbE1100110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1100111 := OMA.a207168_nbE1100111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1101000 := OMA.a207168_nbE1101000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1101001 := OMA.a207168_nbE1101001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1101010 := OMA.a207168_nbE1101010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1101011 := OMA.a207168_nbE1101011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1101100 := OMA.a207168_nbE1101100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1101101 := OMA.a207168_nbE1101101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1101110 := OMA.a207168_nbE1101110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1101111 := OMA.a207168_nbE1101111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1110000 := OMA.a207168_nbE1110000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1110001 := OMA.a207168_nbE1110001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1110010 := OMA.a207168_nbE1110010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1110011 := OMA.a207168_nbE1110011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1110100 := OMA.a207168_nbE1110100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1110101 := OMA.a207168_nbE1110101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1110110 := OMA.a207168_nbE1110110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1110111 := OMA.a207168_nbE1110111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1111000 := OMA.a207168_nbE1111000 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1111001 := OMA.a207168_nbE1111001 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1111010 := OMA.a207168_nbE1111010 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1111011 := OMA.a207168_nbE1111011 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1111100 := OMA.a207168_nbE1111100 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1111101 := OMA.a207168_nbE1111101 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1111110 := OMA.a207168_nbE1111110 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  have h1111111 := OMA.a207168_nbE1111111 (t 0) (t 1) (t 2) (t 3) (t 4) (t 5) (t 6)
-  generalize t 0 = b0 at *
-  generalize t 1 = b1 at *
-  generalize t 2 = b2 at *
-  generalize t 3 = b3 at *
-  generalize t 4 = b4 at *
-  generalize t 5 = b5 at *
-  generalize t 6 = b6 at *
-  generalize hs0 : s 0 = a0 at *
-  generalize hs1 : s 1 = a1 at *
-  generalize hs2 : s 2 = a2 at *
-  generalize hs3 : s 3 = a3 at *
-  generalize hs4 : s 4 = a4 at *
-  generalize hs5 : s 5 = a5 at *
-  generalize hs6 : s 6 = a6 at *
-  fin_cases a0 <;> fin_cases a1 <;> fin_cases a2 <;> fin_cases a3 <;> fin_cases a4 <;> fin_cases a5 <;> fin_cases a6
-  · exact h0000000 hb
-  · exact h0000001 hb
-  · exact h0000010 hb
-  · exact h0000011 hb
-  · exact h0000100 hb
-  · exact h0000101 hb
-  · exact h0000110 hb
-  · exact h0000111 hb
-  · exact h0001000 hb
-  · exact h0001001 hb
-  · exact h0001010 hb
-  · exact h0001011 hb
-  · exact h0001100 hb
-  · exact h0001101 hb
-  · exact h0001110 hb
-  · exact h0001111 hb
-  · exact h0010000 hb
-  · exact h0010001 hb
-  · exact h0010010 hb
-  · exact h0010011 hb
-  · exact h0010100 hb
-  · exact h0010101 hb
-  · exact h0010110 hb
-  · exact h0010111 hb
-  · exact h0011000 hb
-  · exact h0011001 hb
-  · exact h0011010 hb
-  · exact h0011011 hb
-  · exact h0011100 hb
-  · exact h0011101 hb
-  · exact h0011110 hb
-  · exact h0011111 hb
-  · exact h0100000 hb
-  · exact h0100001 hb
-  · exact h0100010 hb
-  · exact h0100011 hb
-  · exact h0100100 hb
-  · exact h0100101 hb
-  · exact h0100110 hb
-  · exact h0100111 hb
-  · exact h0101000 hb
-  · exact h0101001 hb
-  · exact h0101010 hb
-  · exact h0101011 hb
-  · exact h0101100 hb
-  · exact h0101101 hb
-  · exact h0101110 hb
-  · exact h0101111 hb
-  · exact h0110000 hb
-  · exact h0110001 hb
-  · exact h0110010 hb
-  · exact h0110011 hb
-  · exact h0110100 hb
-  · exact h0110101 hb
-  · exact h0110110 hb
-  · exact h0110111 hb
-  · exact h0111000 hb
-  · exact h0111001 hb
-  · exact h0111010 hb
-  · exact h0111011 hb
-  · exact h0111100 hb
-  · exact h0111101 hb
-  · exact h0111110 hb
-  · exact h0111111 hb
-  · exact h1000000 hb
-  · exact h1000001 hb
-  · exact h1000010 hb
-  · exact h1000011 hb
-  · exact h1000100 hb
-  · exact h1000101 hb
-  · exact h1000110 hb
-  · exact h1000111 hb
-  · exact h1001000 hb
-  · exact h1001001 hb
-  · exact h1001010 hb
-  · exact h1001011 hb
-  · exact h1001100 hb
-  · exact h1001101 hb
-  · exact h1001110 hb
-  · exact h1001111 hb
-  · exact h1010000 hb
-  · exact h1010001 hb
-  · exact h1010010 hb
-  · exact h1010011 hb
-  · exact h1010100 hb
-  · exact h1010101 hb
-  · exact h1010110 hb
-  · exact h1010111 hb
-  · exact h1011000 hb
-  · exact h1011001 hb
-  · exact h1011010 hb
-  · exact h1011011 hb
-  · exact h1011100 hb
-  · exact h1011101 hb
-  · exact h1011110 hb
-  · exact h1011111 hb
-  · exact h1100000 hb
-  · exact h1100001 hb
-  · exact h1100010 hb
-  · exact h1100011 hb
-  · exact h1100100 hb
-  · exact h1100101 hb
-  · exact h1100110 hb
-  · exact h1100111 hb
-  · exact h1101000 hb
-  · exact h1101001 hb
-  · exact h1101010 hb
-  · exact h1101011 hb
-  · exact h1101100 hb
-  · exact h1101101 hb
-  · exact h1101110 hb
-  · exact h1101111 hb
-  · exact h1110000 hb
-  · exact h1110001 hb
-  · exact h1110010 hb
-  · exact h1110011 hb
-  · exact h1110100 hb
-  · exact h1110101 hb
-  · exact h1110110 hb
-  · exact h1110111 hb
-  · exact h1111000 hb
-  · exact h1111001 hb
-  · exact h1111010 hb
-  · exact h1111011 hb
-  · exact h1111100 hb
-  · exact h1111101 hb
-  · exact h1111110 hb
-  · exact h1111111 hb
-
-theorem OMA.a207168_nb (s t : Fin 7 → Fin 2) (hb : OMA.a207168_B s t) (j : ℕ) (hj : j < 12) :
-    (Finset.univ.filter (fun u : Fin 7 → Fin 2 => OMA.a207168_cls t u = j ∧ (OMA.a207168_B t u ∧ OMA.a207168_T s t u))).card =
-      (OMA.a207168_M.getD (OMA.a207168_cls s t) []).getD (j) 0 := by
-  have hc : OMA.a207168_cls s t < 12 := OMA.a207168_cltT _ _ _ _ _ _ _ _ _ _ _ _ _ _
-  refine OMA.a207168_dig 12
-    (fun j => (Finset.univ.filter (fun u : Fin 7 → Fin 2 => OMA.a207168_cls t u = j ∧ (OMA.a207168_B t u ∧ OMA.a207168_T s t u))).card)
-    (fun j => (OMA.a207168_M.getD (OMA.a207168_cls s t) []).getD (j) 0) ?_ ?_ ?_ j hj
-  · intro j _
-    exact lt_of_le_of_lt (Finset.card_le_univ _) (by rw [OMA.a207168_cardA]; norm_num)
-  · intro j hj'
-    exact OMA.a207168_hMlt ⟨_, hc⟩ ⟨j, hj'⟩
-  · exact (OMA.a207168_regroup Finset.univ (fun u : Fin 7 → Fin 2 => OMA.a207168_cls t u) (fun u => OMA.a207168_B t u ∧ OMA.a207168_T s t u) 12
-      (fun u _ => OMA.a207168_cltT _ _ _ _ _ _ _ _ _ _ _ _ _ _) (fun j => 4294967296 ^ j)).symm.trans
-      ((OMA.a207168_nbE s t hb).trans (OMA.a207168_hR ⟨_, hc⟩))
-
-set_option maxRecDepth 1000000 in
-set_option maxHeartbeats 400000000 in
-theorem OMA.a207168_szET :
-    (∑ v0 : Fin 2, ∑ v1 : Fin 2, ∑ v2 : Fin 2, ∑ v3 : Fin 2, ∑ v4 : Fin 2, ∑ v5 : Fin 2, ∑ v6 : Fin 2, ∑ u0 : Fin 2, ∑ u1 : Fin 2, ∑ u2 : Fin 2, ∑ u3 : Fin 2, ∑ u4 : Fin 2, ∑ u5 : Fin 2, ∑ u6 : Fin 2,
-      (if Nat.testBit (OMA.a207168_tBL.getD (((((((v0.val) * 2 + v1.val) * 2 + v2.val) * 2 + v3.val) * 2 + v4.val) * 2 + v5.val) * 2 + v6.val) 0) (((((((u0.val) * 2 + u1.val) * 2 + u2.val) * 2 + u3.val) * 2 + u4.val) * 2 + u5.val) * 2 + u6.val) = true then 4294967296 ^ (OMA.a207168_clsT v0 v1 v2 v3 v4 v5 v6 u0 u1 u2 u3 u4 u5 u6) else 0)) = OMA.a207168_SZ := by
-  decide +kernel
-
-set_option maxHeartbeats 400000000 in
-theorem OMA.a207168_szE :
-    (∑ s : Fin 7 → Fin 2, ∑ t : Fin 7 → Fin 2, if OMA.a207168_B s t then 4294967296 ^ (OMA.a207168_cls s t) else 0) = OMA.a207168_SZ := by
-  rw [OMA.a207168_sumT]
-  simp (maxSteps := 100000000) only [OMA.a207168_sumT]
-  have h := OMA.a207168_szET
-  simp (maxSteps := 100000000) only [← OMA.a207168_hB] at h
-  exact h
-
-theorem OMA.a207168_szc (j : ℕ) (hj : j < 12) :
-    ((Finset.univ ×ˢ Finset.univ).filter
-      (fun p : (Fin 7 → Fin 2) × (Fin 7 → Fin 2) => OMA.a207168_cls p.1 p.2 = j ∧ OMA.a207168_B p.1 p.2)).card = OMA.a207168_sz.getD j 0 := by
-  refine OMA.a207168_dig 12
-    (fun j => ((Finset.univ ×ˢ Finset.univ).filter
-      (fun p : (Fin 7 → Fin 2) × (Fin 7 → Fin 2) => OMA.a207168_cls p.1 p.2 = j ∧ OMA.a207168_B p.1 p.2)).card)
-    (fun j => OMA.a207168_sz.getD j 0) ?_ ?_ ?_ j hj
-  · intro j _
-    exact lt_of_le_of_lt (Finset.card_filter_le _ _)
-      (by rw [Finset.card_product, Finset.card_univ, OMA.a207168_cardA]; norm_num)
-  · intro j hj'
-    exact OMA.a207168_hszlt ⟨j, hj'⟩
-  · exact (OMA.a207168_regroup (Finset.univ ×ˢ Finset.univ) (fun p : (Fin 7 → Fin 2) × (Fin 7 → Fin 2) => OMA.a207168_cls p.1 p.2)
-      (fun p => OMA.a207168_B p.1 p.2) 12 (fun p _ => OMA.a207168_cltT _ _ _ _ _ _ _ _ _ _ _ _ _ _) (fun j => 4294967296 ^ j)).symm.trans
-      (((Finset.sum_product' Finset.univ Finset.univ
-        (fun s t : Fin 7 → Fin 2 => if OMA.a207168_B s t then 4294967296 ^ (OMA.a207168_cls s t) else 0)).trans OMA.a207168_szE).trans
-        OMA.a207168_hSZ)
-
-def OMA.a207168_w : ℕ → ℕ → ℕ
-  | 0, _ => 1
-  | n + 1, i => ∑ j ∈ Finset.range 12, (OMA.a207168_M.getD (i) []).getD (j) 0 * OMA.a207168_w n j
-
-theorem OMA.a207168_lump (n : ℕ) : ∀ s t : Fin 7 → Fin 2, OMA.a207168_B s t →
-    OMA.a207168_W2 OMA.a207168_B OMA.a207168_T n s t = OMA.a207168_w n (OMA.a207168_cls s t) := by
-  induction n with
-  | zero => intro s t _; rfl
-  | succ n ih =>
-    intro s t hb
-    show (∑ u : Fin 7 → Fin 2, if OMA.a207168_B t u ∧ OMA.a207168_T s t u then OMA.a207168_W2 OMA.a207168_B OMA.a207168_T n t u else 0) =
-      ∑ j ∈ Finset.range 12, (OMA.a207168_M.getD (OMA.a207168_cls s t) []).getD (j) 0 * OMA.a207168_w n j
-    rw [Finset.sum_congr rfl (fun u _ => show (if OMA.a207168_B t u ∧ OMA.a207168_T s t u then OMA.a207168_W2 OMA.a207168_B OMA.a207168_T n t u else 0) =
-        (if OMA.a207168_B t u ∧ OMA.a207168_T s t u then OMA.a207168_w n (OMA.a207168_cls t u) else 0) from by
-      by_cases h : OMA.a207168_B t u ∧ OMA.a207168_T s t u
-      · rw [if_pos h, if_pos h, ih t u h.1]
-      · rw [if_neg h, if_neg h])]
-    refine (OMA.a207168_regroup Finset.univ (fun u : Fin 7 → Fin 2 => OMA.a207168_cls t u) (fun u => OMA.a207168_B t u ∧ OMA.a207168_T s t u) 12
-      (fun u _ => OMA.a207168_cltT _ _ _ _ _ _ _ _ _ _ _ _ _ _) (fun j => OMA.a207168_w n j)).trans ?_
-    apply Finset.sum_congr rfl
-    intro j hj
-    rw [OMA.a207168_nb s t hb j (Finset.mem_range.mp hj)]
-
-theorem OMA.a207168_tot (n : ℕ) :
-    Nat.card {x : Fin (n + 2) → Fin 7 → Fin 2 // avoids x = true} =
-      ∑ j ∈ Finset.range 12, OMA.a207168_sz.getD j 0 * OMA.a207168_w n j := by
-  rw [Nat.card_congr (Equiv.subtypeEquivRight (OMA.a207168_good n)), OMA.a207168_bridge2 OMA.a207168_B OMA.a207168_T n]
-  rw [Finset.sum_congr rfl (fun s _ => Finset.sum_congr rfl (fun t _ =>
-    show (if OMA.a207168_B s t then OMA.a207168_W2 OMA.a207168_B OMA.a207168_T n s t else 0) = (if OMA.a207168_B s t then OMA.a207168_w n (OMA.a207168_cls s t) else 0) from by
-      by_cases h : OMA.a207168_B s t
-      · rw [if_pos h, if_pos h, OMA.a207168_lump n s t h]
-      · rw [if_neg h, if_neg h]))]
-  refine ((Finset.sum_product' Finset.univ Finset.univ
-    (fun s t : Fin 7 → Fin 2 => if OMA.a207168_B s t then OMA.a207168_w n (OMA.a207168_cls s t) else 0)).symm.trans ?_)
-  refine (OMA.a207168_regroup (Finset.univ ×ˢ Finset.univ) (fun p : (Fin 7 → Fin 2) × (Fin 7 → Fin 2) => OMA.a207168_cls p.1 p.2)
-    (fun p => OMA.a207168_B p.1 p.2) 12 (fun p _ => OMA.a207168_cltT _ _ _ _ _ _ _ _ _ _ _ _ _ _) (fun j => OMA.a207168_w n j)).trans ?_
-  apply Finset.sum_congr rfl
-  intro j hj
-  rw [OMA.a207168_szc j (Finset.mem_range.mp hj)]
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_wstep (n i : ℕ) : OMA.a207168_w (n + 1) i =
-    (OMA.a207168_M.getD (i) []).getD (0) 0 * OMA.a207168_w n 0 + (OMA.a207168_M.getD (i) []).getD (1) 0 * OMA.a207168_w n 1 + (OMA.a207168_M.getD (i) []).getD (2) 0 * OMA.a207168_w n 2 + (OMA.a207168_M.getD (i) []).getD (3) 0 * OMA.a207168_w n 3 + (OMA.a207168_M.getD (i) []).getD (4) 0 * OMA.a207168_w n 4 + (OMA.a207168_M.getD (i) []).getD (5) 0 * OMA.a207168_w n 5 + (OMA.a207168_M.getD (i) []).getD (6) 0 * OMA.a207168_w n 6 + (OMA.a207168_M.getD (i) []).getD (7) 0 * OMA.a207168_w n 7 + (OMA.a207168_M.getD (i) []).getD (8) 0 * OMA.a207168_w n 8 + (OMA.a207168_M.getD (i) []).getD (9) 0 * OMA.a207168_w n 9 + (OMA.a207168_M.getD (i) []).getD (10) 0 * OMA.a207168_w n 10 + (OMA.a207168_M.getD (i) []).getD (11) 0 * OMA.a207168_w n 11 := by
-  rw [OMA.a207168_w]
-  simp only [Finset.sum_range_succ, Finset.sum_range_zero, zero_add]
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_totx (n : ℕ) :
-    Nat.card {x : Fin (n + 2) → Fin 7 → Fin 2 // avoids x = true} =
-      0 * OMA.a207168_w n 0 + 168 * OMA.a207168_w n 1 + 168 * OMA.a207168_w n 2 + 56 * OMA.a207168_w n 3 + 56 * OMA.a207168_w n 4 + 56 * OMA.a207168_w n 5 + 56 * OMA.a207168_w n 6 + 28 * OMA.a207168_w n 7 + 56 * OMA.a207168_w n 8 + 56 * OMA.a207168_w n 9 + 56 * OMA.a207168_w n 10 + 28 * OMA.a207168_w n 11 := by
-  rw [OMA.a207168_tot]
-  simp only [Finset.sum_range_succ, Finset.sum_range_zero, zero_add]
-  rfl
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_ws0 (n : ℕ) : OMA.a207168_w (n + 1) 0 = 0 := by
-  rw [OMA.a207168_wstep]
-  simp only [OMA.a207168_M, List.getD_cons_succ, List.getD_cons_zero]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_ws1 (n : ℕ) : OMA.a207168_w (n + 1) 1 = OMA.a207168_w n 1 := by
-  rw [OMA.a207168_wstep]
-  simp only [OMA.a207168_M, List.getD_cons_succ, List.getD_cons_zero]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_ws2 (n : ℕ) : OMA.a207168_w (n + 1) 2 = OMA.a207168_w n 1 + OMA.a207168_w n 2 := by
-  rw [OMA.a207168_wstep]
-  simp only [OMA.a207168_M, List.getD_cons_succ, List.getD_cons_zero]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_ws3 (n : ℕ) : OMA.a207168_w (n + 1) 3 = 2 * OMA.a207168_w n 1 + OMA.a207168_w n 3 := by
-  rw [OMA.a207168_wstep]
-  simp only [OMA.a207168_M, List.getD_cons_succ, List.getD_cons_zero]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_ws4 (n : ℕ) : OMA.a207168_w (n + 1) 4 = 3 * OMA.a207168_w n 1 + OMA.a207168_w n 2 + OMA.a207168_w n 3 + OMA.a207168_w n 4 := by
-  rw [OMA.a207168_wstep]
-  simp only [OMA.a207168_M, List.getD_cons_succ, List.getD_cons_zero]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_ws5 (n : ℕ) : OMA.a207168_w (n + 1) 5 = OMA.a207168_w n 1 + OMA.a207168_w n 2 + OMA.a207168_w n 5 := by
-  rw [OMA.a207168_wstep]
-  simp only [OMA.a207168_M, List.getD_cons_succ, List.getD_cons_zero]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_ws6 (n : ℕ) : OMA.a207168_w (n + 1) 6 = OMA.a207168_w n 1 + 2 * OMA.a207168_w n 2 + OMA.a207168_w n 6 := by
-  rw [OMA.a207168_wstep]
-  simp only [OMA.a207168_M, List.getD_cons_succ, List.getD_cons_zero]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_ws7 (n : ℕ) : OMA.a207168_w (n + 1) 7 = 3 * OMA.a207168_w n 1 + 2 * OMA.a207168_w n 2 + 2 * OMA.a207168_w n 3 + OMA.a207168_w n 7 := by
-  rw [OMA.a207168_wstep]
-  simp only [OMA.a207168_M, List.getD_cons_succ, List.getD_cons_zero]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_ws8 (n : ℕ) : OMA.a207168_w (n + 1) 8 = 4 * OMA.a207168_w n 1 + 4 * OMA.a207168_w n 2 + 2 * OMA.a207168_w n 3 + OMA.a207168_w n 4 + OMA.a207168_w n 5 + OMA.a207168_w n 6 + OMA.a207168_w n 7 + OMA.a207168_w n 8 := by
-  rw [OMA.a207168_wstep]
-  simp only [OMA.a207168_M, List.getD_cons_succ, List.getD_cons_zero]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_ws9 (n : ℕ) : OMA.a207168_w (n + 1) 9 = 2 * OMA.a207168_w n 1 + OMA.a207168_w n 2 + OMA.a207168_w n 9 := by
-  rw [OMA.a207168_wstep]
-  simp only [OMA.a207168_M, List.getD_cons_succ, List.getD_cons_zero]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_ws10 (n : ℕ) : OMA.a207168_w (n + 1) 10 = OMA.a207168_w n 1 + 2 * OMA.a207168_w n 2 + OMA.a207168_w n 5 + OMA.a207168_w n 6 + OMA.a207168_w n 10 := by
-  rw [OMA.a207168_wstep]
-  simp only [OMA.a207168_M, List.getD_cons_succ, List.getD_cons_zero]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_ws11 (n : ℕ) : OMA.a207168_w (n + 1) 11 = 6 * OMA.a207168_w n 1 + 6 * OMA.a207168_w n 2 + 2 * OMA.a207168_w n 3 + 2 * OMA.a207168_w n 4 + 2 * OMA.a207168_w n 5 + 2 * OMA.a207168_w n 6 + OMA.a207168_w n 7 + 2 * OMA.a207168_w n 8 + 2 * OMA.a207168_w n 9 + 2 * OMA.a207168_w n 10 + OMA.a207168_w n 11 := by
-  rw [OMA.a207168_wstep]
-  simp only [OMA.a207168_M, List.getD_cons_succ, List.getD_cons_zero]
-  ring
-
-/-- Arrays counted by the classes of the first row; the argument is the number of steps. -/
-def OMA.a207168_A (m : ℕ) : ℕ := 168 * OMA.a207168_w m 1 + 168 * OMA.a207168_w m 2 + 56 * OMA.a207168_w m 3 + 56 * OMA.a207168_w m 4 + 56 * OMA.a207168_w m 5 + 56 * OMA.a207168_w m 6 + 28 * OMA.a207168_w m 7 + 56 * OMA.a207168_w m 8 + 56 * OMA.a207168_w m 9 + 56 * OMA.a207168_w m 10 + 28 * OMA.a207168_w m 11
-
-/-- The count of the statement, as a natural number. -/
-def OMA.a207168_an (n : ℕ) : ℕ :=
-  ((Finset.univ : Finset (Fin n → Fin 7 → Fin 2)).filter (fun x => avoids x)).card
-
-theorem OMA.a207168_arow (n : ℕ) : OMA.a207168_an (n + 2) = Nat.card {x : Fin (n + 2) → Fin 7 → Fin 2 // avoids x = true} := by
-  unfold OMA.a207168_an
-  rw [Nat.card_eq_fintype_card, Fintype.card_subtype]
-
-theorem OMA.a207168_aA (n : ℕ) : OMA.a207168_an (n + 2) = OMA.a207168_A (n) := by
-  show OMA.a207168_an (n + 2) = _
-  rw [OMA.a207168_arow, OMA.a207168_totx]
-  unfold OMA.a207168_A
-  skip
-  ring
-
-theorem OMA.a207168_S0 (m : ℕ) : OMA.a207168_A m = 168 * OMA.a207168_w m 1 + 168 * OMA.a207168_w m 2 + 56 * OMA.a207168_w m 3 + 56 * OMA.a207168_w m 4 + 56 * OMA.a207168_w m 5 + 56 * OMA.a207168_w m 6 + 28 * OMA.a207168_w m 7 + 56 * OMA.a207168_w m 8 + 56 * OMA.a207168_w m 9 + 56 * OMA.a207168_w m 10 + 28 * OMA.a207168_w m 11 := rfl
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_S1 (m : ℕ) : OMA.a207168_A (m + 1) = 1372 * OMA.a207168_w m 1 + 1008 * OMA.a207168_w m 2 + 336 * OMA.a207168_w m 3 + 168 * OMA.a207168_w m 4 + 224 * OMA.a207168_w m 5 + 224 * OMA.a207168_w m 6 + 112 * OMA.a207168_w m 7 + 112 * OMA.a207168_w m 8 + 112 * OMA.a207168_w m 9 + 112 * OMA.a207168_w m 10 + 28 * OMA.a207168_w m 11 := by
-  rw [OMA.a207168_S0 (m + 1), OMA.a207168_ws1 m, OMA.a207168_ws2 m, OMA.a207168_ws3 m, OMA.a207168_ws4 m, OMA.a207168_ws5 m, OMA.a207168_ws6 m, OMA.a207168_ws7 m, OMA.a207168_ws8 m, OMA.a207168_ws9 m, OMA.a207168_ws10 m, OMA.a207168_ws11 m]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_S2 (m : ℕ) : OMA.a207168_A (m + 2) = 5292 * OMA.a207168_w m 1 + 3024 * OMA.a207168_w m 2 + 1008 * OMA.a207168_w m 3 + 336 * OMA.a207168_w m 4 + 504 * OMA.a207168_w m 5 + 504 * OMA.a207168_w m 6 + 252 * OMA.a207168_w m 7 + 168 * OMA.a207168_w m 8 + 168 * OMA.a207168_w m 9 + 168 * OMA.a207168_w m 10 + 28 * OMA.a207168_w m 11 := by
-  rw [show m + 2 = (m + 1) + 1 by ring, OMA.a207168_S1 (m + 1), OMA.a207168_ws1 m, OMA.a207168_ws2 m, OMA.a207168_ws3 m, OMA.a207168_ws4 m, OMA.a207168_ws5 m, OMA.a207168_ws6 m, OMA.a207168_ws7 m, OMA.a207168_ws8 m, OMA.a207168_ws9 m, OMA.a207168_ws10 m, OMA.a207168_ws11 m]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_S3 (m : ℕ) : OMA.a207168_A (m + 3) = 14448 * OMA.a207168_w m 1 + 6720 * OMA.a207168_w m 2 + 2240 * OMA.a207168_w m 3 + 560 * OMA.a207168_w m 4 + 896 * OMA.a207168_w m 5 + 896 * OMA.a207168_w m 6 + 448 * OMA.a207168_w m 7 + 224 * OMA.a207168_w m 8 + 224 * OMA.a207168_w m 9 + 224 * OMA.a207168_w m 10 + 28 * OMA.a207168_w m 11 := by
-  rw [show m + 3 = (m + 1) + 2 by ring, OMA.a207168_S2 (m + 1), OMA.a207168_ws1 m, OMA.a207168_ws2 m, OMA.a207168_ws3 m, OMA.a207168_ws4 m, OMA.a207168_ws5 m, OMA.a207168_ws6 m, OMA.a207168_ws7 m, OMA.a207168_ws8 m, OMA.a207168_ws9 m, OMA.a207168_ws10 m, OMA.a207168_ws11 m]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_S4 (m : ℕ) : OMA.a207168_A (m + 4) = 32200 * OMA.a207168_w m 1 + 12600 * OMA.a207168_w m 2 + 4200 * OMA.a207168_w m 3 + 840 * OMA.a207168_w m 4 + 1400 * OMA.a207168_w m 5 + 1400 * OMA.a207168_w m 6 + 700 * OMA.a207168_w m 7 + 280 * OMA.a207168_w m 8 + 280 * OMA.a207168_w m 9 + 280 * OMA.a207168_w m 10 + 28 * OMA.a207168_w m 11 := by
-  rw [show m + 4 = (m + 1) + 3 by ring, OMA.a207168_S3 (m + 1), OMA.a207168_ws1 m, OMA.a207168_ws2 m, OMA.a207168_ws3 m, OMA.a207168_ws4 m, OMA.a207168_ws5 m, OMA.a207168_ws6 m, OMA.a207168_ws7 m, OMA.a207168_ws8 m, OMA.a207168_ws9 m, OMA.a207168_ws10 m, OMA.a207168_ws11 m]
-  ring
-
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_S5 (m : ℕ) : OMA.a207168_A (m + 5) = 62748 * OMA.a207168_w m 1 + 21168 * OMA.a207168_w m 2 + 7056 * OMA.a207168_w m 3 + 1176 * OMA.a207168_w m 4 + 2016 * OMA.a207168_w m 5 + 2016 * OMA.a207168_w m 6 + 1008 * OMA.a207168_w m 7 + 336 * OMA.a207168_w m 8 + 336 * OMA.a207168_w m 9 + 336 * OMA.a207168_w m 10 + 28 * OMA.a207168_w m 11 := by
-  rw [show m + 5 = (m + 1) + 4 by ring, OMA.a207168_S4 (m + 1), OMA.a207168_ws1 m, OMA.a207168_ws2 m, OMA.a207168_ws3 m, OMA.a207168_ws4 m, OMA.a207168_ws5 m, OMA.a207168_ws6 m, OMA.a207168_ws7 m, OMA.a207168_ws8 m, OMA.a207168_ws9 m, OMA.a207168_ws10 m, OMA.a207168_ws11 m]
-  ring
-
-set_option maxHeartbeats 4000000 in
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_R0 (m : ℕ) : ((OMA.a207168_A (m + 5) : ℕ) : ℤ) =
-    5 * ((OMA.a207168_A (m + 4) : ℕ) : ℤ) - 10 * ((OMA.a207168_A (m + 3) : ℕ) : ℤ) + 10 * ((OMA.a207168_A (m + 2) : ℕ) : ℤ) - 5 * ((OMA.a207168_A (m + 1) : ℕ) : ℤ) + ((OMA.a207168_A (m) : ℕ) : ℤ) + (0) := by
-  rw [OMA.a207168_S5 m, OMA.a207168_S4 m, OMA.a207168_S3 m, OMA.a207168_S2 m, OMA.a207168_S1 m, OMA.a207168_S0 m]
+    cases i using Fin.cases with
+    | zero =>
+      simp only [Fin.cons_zero]
+      exact congrArg Subtype.val (validEquiv.symm_apply_apply _)
+    | succ k =>
+      simp only [Fin.cons_succ]
+      exact congrArg Subtype.val (validEquiv.symm_apply_apply _)
+  right_inv p := by
+    ext1
+    · dsimp
+      exact validEquiv.apply_symm_apply p.1
+    · apply Subtype.ext
+      ext1 k
+      dsimp
+      exact validEquiv.apply_symm_apply (p.2.1 k)
+
+/-! ### Poset matrix `M`, path counting, and `(M - 1) ^ 5 = 0` -/
+
+private def M : Matrix (Fin 28) (Fin 28) ℤ :=
+  Matrix.of fun u v => if le28 v u then 1 else 0
+
+private def initFin {m : ℕ} (f : Fin (m + 2) → Fin 28) : Fin (m + 1) → Fin 28 :=
+  fun i => f ⟨i.val, by omega⟩
+
+private def snocFin {m : ℕ} (g : Fin (m + 1) → Fin 28) (v : Fin 28) : Fin (m + 2) → Fin 28 :=
+  fun i => if h : i.val < m + 1 then g ⟨i.val, h⟩ else v
+
+private lemma pow_M_eq_card (m : ℕ) (u v : Fin 28) :
+    (M ^ m) u v = (Fintype.card { f : Fin (m + 1) → Fin 28 //
+      f 0 = u ∧ f (Fin.last m) = v ∧ ∀ i : Fin m, le28 (f i.succ) (f i.castSucc) = true } : ℤ) := by
+  induction m generalizing v with
+  | zero =>
+    rw [pow_zero]
+    by_cases huv : u = v
+    · subst huv
+      rw [Matrix.one_apply_eq]
+      have hcard : Fintype.card { f : Fin 1 → Fin 28 //
+          f 0 = u ∧ f (Fin.last 0) = u ∧ ∀ i : Fin 0, le28 (f i.succ) (f i.castSucc) = true } = 1 := by
+        rw [Fintype.card_eq_one_iff]
+        refine ⟨⟨fun _ => u, rfl, rfl, fun i => Fin.elim0 i⟩, ?_⟩
+        rintro ⟨f, hf0, _, _⟩
+        apply Subtype.ext
+        funext i
+        rw [Fin.eq_zero i]
+        exact hf0
+      rw [hcard]
+      rfl
+    · rw [Matrix.one_apply_ne huv]
+      have hcard : Fintype.card { f : Fin 1 → Fin 28 //
+          f 0 = u ∧ f (Fin.last 0) = v ∧ ∀ i : Fin 0, le28 (f i.succ) (f i.castSucc) = true } = 0 := by
+        rw [Fintype.card_eq_zero_iff]
+        refine ⟨fun ⟨f, hf0, hfv, _⟩ => huv (hf0.symm.trans (by simpa [Fin.last] using hfv))⟩
+      rw [hcard]
+      rfl
+  | succ m ih =>
+    rw [pow_succ, Matrix.mul_apply]
+    have hsplit : (∑ w : Fin 28, (M ^ m) u w * M w v) =
+        ∑ w : { w : Fin 28 // le28 v w = true }, (M ^ m) u w.1 := by
+      rw [← Finset.sum_subtype (univ.filter (fun w => le28 v w = true)) (by simp)]
+      rw [Finset.sum_filter]
+      refine Finset.sum_congr rfl fun w _ => ?_
+      simp only [M, Matrix.of_apply]
+      split_ifs <;> ring
+    rw [hsplit]
+    have heq : { f : Fin (m + 2) → Fin 28 //
+        f 0 = u ∧ f (Fin.last (m + 1)) = v ∧
+          ∀ i : Fin (m + 1), le28 (f i.succ) (f i.castSucc) = true } ≃
+        Σ w : { w : Fin 28 // le28 v w = true },
+          { g : Fin (m + 1) → Fin 28 //
+            g 0 = u ∧ g (Fin.last m) = w.1 ∧
+              ∀ i : Fin m, le28 (g i.succ) (g i.castSucc) = true } :=
+      { toFun := fun f =>
+          let hw := f.2.2.2 (Fin.last m)
+          have hw' : le28 v (f.1 (Fin.last m).castSucc) = true := by
+            simpa [Fin.succ_last, f.2.2.1] using hw
+          ⟨⟨f.1 (Fin.last m).castSucc, hw'⟩,
+            ⟨initFin f.1, f.2.1, rfl, fun i => f.2.2.2 i.castSucc⟩⟩
+        invFun := fun p =>
+          ⟨snocFin p.2.1 v,
+            by simpa [snocFin] using p.2.2.1,
+            by simp [snocFin, Fin.last],
+            fun i => by
+              by_cases hi : i.val < m
+              · simp [snocFin, show i.val + 1 < m + 1 by omega, show i.val < m + 1 by omega]
+                exact p.2.2.2.2 ⟨i.val, hi⟩
+              · have him : i = Fin.last m := Fin.ext (by simp [Fin.last]; omega)
+                subst him
+                have h1 : snocFin p.2.1 v (Fin.last m).succ = v := by simp [snocFin]
+                have h2 : snocFin p.2.1 v (Fin.last m).castSucc = p.1.1 := by
+                  simpa [snocFin, Fin.last] using p.2.2.2.1
+                rw [h1, h2]
+                exact p.1.2⟩
+        left_inv := fun f => by
+          apply Subtype.ext
+          funext i
+          dsimp [snocFin, initFin]
+          split_ifs with hi
+          · rfl
+          · have him : i = Fin.last (m + 1) := Fin.ext (by simp [Fin.last]; omega)
+            rw [him, f.2.2.1]
+        right_inv := fun ⟨p1, ⟨g, hg0, hgl, hgf⟩⟩ => by
+          have hsnoc : snocFin g v (Fin.last m).castSucc = p1.1 := by
+            simpa [snocFin, Fin.last] using hgl
+          have h2 : initFin (snocFin g v) = g := by
+            funext i
+            simp [initFin, snocFin, i.isLt]
+          have subtype_heq : ∀ {P Q : (Fin (m + 1) → Fin 28) → Prop}
+              {a b : Fin (m + 1) → Fin 28} (ha : P a) (hb : Q b),
+              P = Q → a = b → HEq (⟨a, ha⟩ : Subtype P) (⟨b, hb⟩ : Subtype Q) := by
+            intro P Q a b ha hb hPQ hab
+            subst hPQ
+            subst hab
+            rfl
+          refine Sigma.ext (Subtype.ext hsnoc) ?_
+          refine subtype_heq _ _ ?_ h2
+          funext g'
+          dsimp only
+          rw [hsnoc] }
+    rw [Fintype.card_congr heq, Fintype.card_sigma, Nat.cast_sum]
+    refine Finset.sum_congr rfl fun w _ => ih w.1
+
+private lemma a_one_eq : OMA.S_oeis_a207168.a 1 = 28 := by
+  simp only [OMA.S_oeis_a207168.a]
+  have heq : { x : Fin 1 → Fin 7 → Fin 2 // OMA.S_oeis_a207168.avoids x = true } ≃ Fin 28 :=
+    { toFun := fun x => validEquiv ⟨x.1 0, (avoids_one_iff x.1).mp x.2⟩
+      invFun := fun u => ⟨fun _ => row28 u, (avoids_one_iff _).mpr (row28_valid u)⟩
+      left_inv := fun x => by
+        apply Subtype.ext
+        funext i
+        rw [Fin.eq_zero i]
+        exact congrArg Subtype.val (validEquiv.symm_apply_apply _)
+      right_inv := fun u => by
+        dsimp
+        exact validEquiv.apply_symm_apply u }
+  have hcard : ((Finset.univ : Finset (Fin 1 → Fin 7 → Fin 2)).filter
+      (fun x => OMA.S_oeis_a207168.avoids x)).card =
+      Fintype.card { x : Fin 1 → Fin 7 → Fin 2 // OMA.S_oeis_a207168.avoids x = true } := by
+    rw [Fintype.card_subtype]
+  rw [hcard, Fintype.card_congr heq, Fintype.card_fin]
+  norm_num
+
+private lemma a_add_two_eq (m : ℕ) :
+    OMA.S_oeis_a207168.a (m + 2) = 28 * ∑ u : Fin 28, ∑ v : Fin 28, (M ^ m) u v := by
+  simp only [OMA.S_oeis_a207168.a]
+  have hcard1 : ((Finset.univ : Finset (Fin (m + 2) → Fin 7 → Fin 2)).filter
+      (fun x => OMA.S_oeis_a207168.avoids x)).card =
+      Fintype.card { x : Fin (m + 2) → Fin 7 → Fin 2 // OMA.S_oeis_a207168.avoids x = true } := by
+    rw [Fintype.card_subtype]
+  have hcard2 : { f : Fin (m + 1) → Fin 28 //
+        ∀ i : Fin m, le28 (f i.succ) (f i.castSucc) = true } ≃
+      Σ p : Fin 28 × Fin 28, { f : Fin (m + 1) → Fin 28 //
+        f 0 = p.1 ∧ f (Fin.last m) = p.2 ∧ ∀ i : Fin m, le28 (f i.succ) (f i.castSucc) = true } :=
+    { toFun := fun f => ⟨(f.1 0, f.1 (Fin.last m)), ⟨f.1, rfl, rfl, f.2⟩⟩
+      invFun := fun s => ⟨s.2.1, s.2.2.2.2⟩
+      left_inv := fun _ => Subtype.ext rfl
+      right_inv := fun ⟨p, ⟨f, h0, hl, hf⟩⟩ => by
+        obtain ⟨u, v⟩ := p
+        dsimp at h0 hl
+        cases h0
+        cases hl
+        rfl }
+  rw [hcard1, Fintype.card_congr (avoidsAddTwoEquiv m), Fintype.card_prod, Fintype.card_fin,
+    Fintype.card_congr hcard2, Fintype.card_sigma, Fintype.sum_prod_type]
   push_cast
-  ring
+  congr 1
+  refine Finset.sum_congr rfl fun u _ => Finset.sum_congr rfl fun v _ => (pow_M_eq_card m u v).symm
 
-theorem OMA.a207168_recA (m : ℕ) : ((OMA.a207168_A (m + 5) : ℕ) : ℤ) =
-    5 * ((OMA.a207168_A (m + 4) : ℕ) : ℤ) - 10 * ((OMA.a207168_A (m + 3) : ℕ) : ℤ) + 10 * ((OMA.a207168_A (m + 2) : ℕ) : ℤ) - 5 * ((OMA.a207168_A (m + 1) : ℕ) : ℤ) + ((OMA.a207168_A (m) : ℕ) : ℤ) := by
-  have h := OMA.a207168_R0 (m)
-  linear_combination h
+private def rankList : List ℕ :=
+  [0, 1, 0, 0, 1, 2, 0, 1, 2, 1, 2, 1, 1, 2, 3, 0, 0, 1, 2, 1, 2, 3, 2, 3, 2, 2, 3, 4]
 
-theorem OMA.a207168_reca (m : ℕ) : ((OMA.a207168_an (m + 7) : ℕ) : ℤ) =
-    5 * ((OMA.a207168_an (m + 6) : ℕ) : ℤ) - 10 * ((OMA.a207168_an (m + 5) : ℕ) : ℤ) + 10 * ((OMA.a207168_an (m + 4) : ℕ) : ℤ) - 5 * ((OMA.a207168_an (m + 3) : ℕ) : ℤ) + ((OMA.a207168_an (m + 2) : ℕ) : ℤ) := by
-  have e0 : OMA.a207168_an (m + 7) = OMA.a207168_A (m + 5) := by
-    have h := OMA.a207168_aA (m + 5)
-    rw [show m + 5 + 2 = m + 7 by ring] at h
-    exact h
-  have e1 : OMA.a207168_an (m + 6) = OMA.a207168_A (m + 4) := by
-    have h := OMA.a207168_aA (m + 4)
-    rw [show m + 4 + 2 = m + 6 by ring] at h
-    exact h
-  have e2 : OMA.a207168_an (m + 5) = OMA.a207168_A (m + 3) := by
-    have h := OMA.a207168_aA (m + 3)
-    rw [show m + 3 + 2 = m + 5 by ring] at h
-    exact h
-  have e3 : OMA.a207168_an (m + 4) = OMA.a207168_A (m + 2) := by
-    have h := OMA.a207168_aA (m + 2)
-    rw [show m + 2 + 2 = m + 4 by ring] at h
-    exact h
-  have e4 : OMA.a207168_an (m + 3) = OMA.a207168_A (m + 1) := by
-    have h := OMA.a207168_aA (m + 1)
-    rw [show m + 1 + 2 = m + 3 by ring] at h
-    exact h
-  have e5 : OMA.a207168_an (m + 2) = OMA.a207168_A (m) := by
-    have h := OMA.a207168_aA (m)
-    exact h
-  have h := OMA.a207168_recA (m)
-  rw [e0, e1, e2, e3, e4, e5]
-  exact h
+private def rank28 (u : Fin 28) : ℕ :=
+  rankList[u.val]'(by simp [rankList])
 
-theorem OMA.a207168_good1 (x : Fin 1 → Fin 7 → Fin 2) : avoids x = true ↔ OMA.a207168_Row (x 0) := by
-  unfold avoids
-  rw [decide_eq_true_iff]
-  constructor
-  · rintro ⟨hh, -⟩
-    exact (OMA.a207168_avH x).mp hh 0
-  · intro h
-    refine ⟨(OMA.a207168_avH x).mpr (fun i => by rw [Fin.fin_one_eq_zero i]; exact h), ?_⟩
-    intro i hi
+private lemma rank28_le_four_all :
+    (List.finRange 28).all (fun u => Nat.ble (rank28 u) 4) = true := by
+  decide
+
+private lemma rank28_le_four : ∀ u : Fin 28, rank28 u ≤ 4 :=
+  fun u => Nat.ble_eq.mp ((List.all_eq_true.mp rank28_le_four_all) u (List.mem_finRange u))
+
+private lemma rank28_strictMono_all :
+    (List.finRange 28).all (fun u => (List.finRange 28).all fun v =>
+      (u == v) || !le28 v u || Nat.ble (rank28 v + 1) (rank28 u)) = true := by
+  decide
+
+private lemma rank28_strictMono :
+    ∀ u v : Fin 28, u ≠ v → le28 v u = true → rank28 v + 1 ≤ rank28 u := by
+  intro u v huv hle
+  have h := List.all_eq_true.mp
+    ((List.all_eq_true.mp rank28_strictMono_all) u (List.mem_finRange u)) v (List.mem_finRange v)
+  simp only [Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true', Nat.ble_eq] at h
+  rcases h with (rfl | hle') | hrank
+  · exact (huv rfl).elim
+  · rw [hle] at hle'; cases hle'
+  · exact hrank
+
+private lemma M_sub_one_pow_rank_le (k : ℕ) :
+    ∀ u v : Fin 28, ((M - 1) ^ k) u v ≠ 0 → rank28 v + k ≤ rank28 u := by
+  induction k with
+  | zero =>
+    intro u v huv
+    rw [pow_zero] at huv
+    by_cases heq : u = v
+    · subst heq; simp
+    · exfalso; apply huv; exact Matrix.one_apply_ne heq
+  | succ k ih =>
+    intro u v huv
+    rw [pow_succ, Matrix.mul_apply] at huv
+    obtain ⟨w, _, hmul⟩ := Finset.exists_ne_zero_of_sum_ne_zero huv
+    have hw1 : ((M - 1) ^ k) u w ≠ 0 := left_ne_zero_of_mul hmul
+    have hw2 : (M - 1) w v ≠ 0 := right_ne_zero_of_mul hmul
+    have hrank1 := ih u w hw1
+    have hneq : w ≠ v := by
+      intro heq
+      subst heq
+      have hle_self : le28 w w = true := by simp [le28, Nat.ble_eq]
+      apply hw2
+      simp [M, hle_self]
+    have hle : le28 v w = true := by
+      by_contra hfalse
+      apply hw2
+      simp only [Matrix.sub_apply, M, Matrix.of_apply, Matrix.one_apply_ne hneq, sub_zero]
+      rw [if_neg hfalse]
+    have hrank2 := rank28_strictMono w v hneq hle
     omega
 
-set_option maxRecDepth 1000000 in
-theorem OMA.a207168_lineT : (∑ u0 : Fin 2, ∑ u1 : Fin 2, ∑ u2 : Fin 2, ∑ u3 : Fin 2, ∑ u4 : Fin 2, ∑ u5 : Fin 2, ∑ u6 : Fin 2, (if OMA.a207168_Row ![u0, u1, u2, u3, u4, u5, u6] then 1 else 0)) = 28 := by
-  decide +kernel
+private lemma M_sub_one_pow_five : (M - 1) ^ 5 = 0 := by
+  ext u v
+  by_contra hne
+  have h1 := M_sub_one_pow_rank_le 5 u v hne
+  have h2 := rank28_le_four u
+  omega
 
-theorem OMA.a207168_v1 : OMA.a207168_an 1 = 28 := by
-  unfold OMA.a207168_an
-  rw [← Fintype.card_subtype, ← Nat.card_eq_fintype_card, Nat.card_congr (Equiv.subtypeEquivRight OMA.a207168_good1),
-    OMA.a207168_card1 (fun s : Fin 7 → Fin 2 => OMA.a207168_Row s), Finset.card_filter, OMA.a207168_sumT]
-  exact OMA.a207168_lineT
+private lemma M_pow_five_rec (k : ℕ) :
+    M ^ (k + 5) = 5 • M ^ (k + 4) - 10 • M ^ (k + 3) +
+      10 • M ^ (k + 2) - 5 • M ^ (k + 1) + M ^ k := by
+  have hpoly : (Polynomial.X - 1 : Polynomial ℤ) ^ 5 =
+      Polynomial.X ^ 5 - 5 * Polynomial.X ^ 4 + 10 * Polynomial.X ^ 3 -
+        10 * Polynomial.X ^ 2 + 5 * Polynomial.X - 1 := by
+    ring
+  have heval := congrArg (Polynomial.aeval M) hpoly
+  simp only [map_sub, map_add, map_mul, map_pow, map_one, map_ofNat,
+    Polynomial.aeval_X, M_sub_one_pow_five] at heval
+  have h5 : M ^ 5 = 5 • M ^ 4 - 10 • M ^ 3 + 10 • M ^ 2 - 5 • M + 1 := by
+    have hs : M ^ 5 = 5 * M ^ 4 - 10 * M ^ 3 + 10 * M ^ 2 - 5 * M + 1 := by
+      calc
+        M ^ 5 = (M ^ 5 - 5 * M ^ 4 + 10 * M ^ 3 - 10 * M ^ 2 + 5 * M - 1) +
+            (5 * M ^ 4 - 10 * M ^ 3 + 10 * M ^ 2 - 5 * M + 1) := by abel
+        _ = 5 * M ^ 4 - 10 * M ^ 3 + 10 * M ^ 2 - 5 * M + 1 := by rw [← heval, zero_add]
+    simpa [nsmul_eq_mul] using hs
+  calc
+    M ^ (k + 5) = M ^ k * M ^ 5 := by rw [pow_add]
+    _ = M ^ k * (5 • M ^ 4 - 10 • M ^ 3 + 10 • M ^ 2 - 5 • M + 1) := by rw [h5]
+    _ = 5 • M ^ (k + 4) - 10 • M ^ (k + 3) + 10 • M ^ (k + 2) - 5 • M ^ (k + 1) + M ^ k := by
+      simp only [mul_add, mul_sub, mul_smul_comm, mul_one, ← pow_add, ← pow_succ]
 
-theorem OMA.a207168_v2 : OMA.a207168_an 2 = 784 := by
-  have h := OMA.a207168_aA 0
-  rw [show 0 + 2 = 2 from rfl] at h
-  rw [h]
-  rfl
+/-! ### Explicit small values `a 1 .. a 6` via 28-entry list propagation -/
 
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_v3 : OMA.a207168_an 3 = 3808 := by
-  have h := OMA.a207168_aA 1
-  rw [show 1 + 2 = 3 from rfl, show 1 = 0 + 1 from rfl, OMA.a207168_S1 0] at h
-  rw [h]
-  simp only [OMA.a207168_w]
+private def v0L : List ℤ := List.replicate 28 1
 
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_v4 : OMA.a207168_an 4 = 11452 := by
-  have h := OMA.a207168_aA 2
-  rw [show 2 + 2 = 4 from rfl, show 2 = 0 + 2 from rfl, OMA.a207168_S2 0] at h
-  rw [h]
-  simp only [OMA.a207168_w]
+private def stepL (l : List ℤ) : List ℤ :=
+  (List.finRange 28).map fun u =>
+    ((List.finRange 28).map fun v => if le28 v u then l.getD v.val 0 else 0).sum
 
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_v5 : OMA.a207168_an 5 = 26908 := by
-  have h := OMA.a207168_aA 3
-  rw [show 3 + 2 = 5 from rfl, show 3 = 0 + 3 from rfl, OMA.a207168_S3 0] at h
-  rw [h]
-  simp only [OMA.a207168_w]
+private def c1L : List ℤ :=
+  [1, 2, 1, 1, 3, 6, 1, 2, 3, 2, 4, 2, 3, 8, 15, 1, 1, 2, 4, 2, 4, 6, 3, 6, 4, 6, 15, 28]
 
-set_option maxRecDepth 100000 in
-theorem OMA.a207168_v6 : OMA.a207168_an 6 = 54208 := by
-  have h := OMA.a207168_aA 4
-  rw [show 4 + 2 = 6 from rfl, show 4 = 0 + 4 from rfl, OMA.a207168_S4 0] at h
-  rw [h]
-  simp only [OMA.a207168_w]
+private def c2L : List ℤ :=
+  [1, 3, 1, 1, 5, 14, 1, 3, 6, 3, 9, 3, 5, 21, 54, 1, 1, 3, 8, 3, 9, 18, 6, 18, 8, 14, 54, 136]
 
-theorem OMA.a207168_recq (m : ℕ) : ((OMA.a207168_an (m + 7) : ℕ) : ℚ) =
-    5 * ((OMA.a207168_an (m + 6) : ℕ) : ℚ) - 10 * ((OMA.a207168_an (m + 5) : ℕ) : ℚ) + 10 * ((OMA.a207168_an (m + 4) : ℕ) : ℚ) - 5 * ((OMA.a207168_an (m + 3) : ℕ) : ℚ) + ((OMA.a207168_an (m + 2) : ℕ) : ℚ) := by
-  have h := OMA.a207168_reca (m)
-  exact_mod_cast h
+private def c3L : List ℤ :=
+  [1, 4, 1, 1, 7, 25, 1, 4, 10, 4, 16, 4, 7, 40, 130, 1, 1, 4, 13, 4, 16, 40, 10, 40, 13, 25, 130, 409]
 
-theorem OMA.a207168_ha (n : ℕ) : (a n : ℚ) = ((OMA.a207168_an n : ℕ) : ℚ) := by
-  unfold a OMA.a207168_an
-  exact Int.cast_natCast _
+private def c4L : List ℤ :=
+  [1, 5, 1, 1, 9, 39, 1, 5, 15, 5, 25, 5, 9, 65, 255, 1, 1, 5, 19, 5, 25, 75, 15, 75, 19, 39, 255, 961]
 
-set_option maxHeartbeats 40000000 in
-open PowerSeries in
+private lemma step0_eq : stepL v0L = c1L := by decide
+private lemma step1_eq : stepL c1L = c2L := by decide
+private lemma step2_eq : stepL c2L = c3L := by decide
+private lemma step3_eq : stepL c3L = c4L := by decide
+
+private lemma sum_v0L : v0L.sum = 28 := by decide
+private lemma sum_c1L : c1L.sum = 136 := by decide
+private lemma sum_c2L : c2L.sum = 409 := by decide
+private lemma sum_c3L : c3L.sum = 961 := by decide
+private lemma sum_c4L : c4L.sum = 1936 := by decide
+
+private lemma length_stepL (l : List ℤ) : (stepL l).length = 28 := by
+  simp [stepL]
+
+private lemma getD_stepL (l : List ℤ) (u : Fin 28) :
+    (stepL l).getD u.val 0 = ∑ v : Fin 28, M u v * l.getD v.val 0 := by
+  have hu : u.val < (stepL l).length := by rw [length_stepL]; exact u.isLt
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hu, Option.getD_some]
+  simp only [stepL, List.getElem_map, List.getElem_finRange, Fin.cast_mk, Fin.eta]
+  rw [Fin.sum_univ_def]
+  congr 1
+  refine List.map_congr_left fun v _ => ?_
+  simp only [M, Matrix.of_apply]
+  split_ifs <;> ring
+
+private lemma v0L_getD_all :
+    (List.finRange 28).all (fun u => v0L.getD u.val 0 == 1) = true := by
+  decide
+
+private lemma getD_iter_stepL (m : ℕ) (u : Fin 28) :
+    (stepL^[m] v0L).getD u.val 0 = ∑ v : Fin 28, (M ^ m) u v := by
+  induction m generalizing u with
+  | zero =>
+    rw [Function.iterate_zero_apply, pow_zero]
+    have hv0 : v0L.getD u.val 0 = 1 :=
+      beq_iff_eq.mp ((List.all_eq_true.mp v0L_getD_all) u (List.mem_finRange u))
+    rw [hv0, Finset.sum_eq_single u (fun v _ hv => Matrix.one_apply_ne hv.symm)
+      (fun h => (h (mem_univ _)).elim), Matrix.one_apply_eq]
+  | succ m ih =>
+    rw [Function.iterate_succ_apply', getD_stepL, pow_succ']
+    simp_rw [ih, Finset.mul_sum]
+    conv_rhs =>
+      arg 2
+      ext v
+      rw [Matrix.mul_apply]
+    rw [Finset.sum_comm]
+
+private lemma sum_eq_sum_getD (l : List ℤ) (hl : l.length = 28) :
+    l.sum = ∑ u : Fin 28, l.getD u.val 0 := by
+  rw [Fin.sum_univ_def]
+  congr 1
+  refine List.ext_getElem (by simp [hl]) fun i hi1 hi2 => ?_
+  simp [List.getD_eq_getElem?_getD, hi1]
+
+private lemma a_add_two_eq_sum_iter (m : ℕ) (hlen : (stepL^[m] v0L).length = 28) :
+    OMA.S_oeis_a207168.a (m + 2) = 28 * (stepL^[m] v0L).sum := by
+  rw [a_add_two_eq, sum_eq_sum_getD _ hlen]
+  congr 1
+  refine Finset.sum_congr rfl fun u _ => (getD_iter_stepL m u).symm
+
 theorem OMA.solution : type_of% @OMA.S_oeis_a207168.main := by
-  refine ⟨?_, ?_⟩
-  · have e1 : (PowerSeries.mk (fun n => if n < 1 then 0 else (a n : ℚ)) * (((1 - X) ^ 5) : ℚ⟦X⟧) : ℚ⟦X⟧) =
-        C (1 : ℚ) * (PowerSeries.mk (fun n => if n < 1 then 0 else (a n : ℚ)) * X ^ 0) - C (5 : ℚ) * (PowerSeries.mk (fun n => if n < 1 then 0 else (a n : ℚ)) * X ^ 1) + C (10 : ℚ) * (PowerSeries.mk (fun n => if n < 1 then 0 else (a n : ℚ)) * X ^ 2) - C (10 : ℚ) * (PowerSeries.mk (fun n => if n < 1 then 0 else (a n : ℚ)) * X ^ 3) + C (5 : ℚ) * (PowerSeries.mk (fun n => if n < 1 then 0 else (a n : ℚ)) * X ^ 4) - C (1 : ℚ) * (PowerSeries.mk (fun n => if n < 1 then 0 else (a n : ℚ)) * X ^ 5) := by
-      simp only [map_ofNat, map_one]
-      ring
-    have e2 : ((28 * X * (1 + 23 * X + 6 * X ^ 2 - X ^ 3 + X ^ 4)) : ℚ⟦X⟧) =
-        C (28 : ℚ) * ((1 : ℚ⟦X⟧) * X ^ 1) + C (644 : ℚ) * ((1 : ℚ⟦X⟧) * X ^ 2) + C (168 : ℚ) * ((1 : ℚ⟦X⟧) * X ^ 3) - C (28 : ℚ) * ((1 : ℚ⟦X⟧) * X ^ 4) + C (28 : ℚ) * ((1 : ℚ⟦X⟧) * X ^ 5) := by
-      simp only [map_ofNat, map_one]
-      ring
-    rw [e1, e2]
-    ext n
-    simp only [map_add, map_sub, coeff_C_mul, coeff_mul_X_pow', coeff_one, coeff_mk]
-    match n with
-    | 0 => simp [OMA.a207168_ha, OMA.a207168_v1, OMA.a207168_v2, OMA.a207168_v3, OMA.a207168_v4, OMA.a207168_v5, OMA.a207168_v6]
-    | 1 => simp [OMA.a207168_ha, OMA.a207168_v1, OMA.a207168_v2, OMA.a207168_v3, OMA.a207168_v4, OMA.a207168_v5, OMA.a207168_v6] <;> norm_num
-    | 2 => simp [OMA.a207168_ha, OMA.a207168_v1, OMA.a207168_v2, OMA.a207168_v3, OMA.a207168_v4, OMA.a207168_v5, OMA.a207168_v6] <;> norm_num
-    | 3 => simp [OMA.a207168_ha, OMA.a207168_v1, OMA.a207168_v2, OMA.a207168_v3, OMA.a207168_v4, OMA.a207168_v5, OMA.a207168_v6] <;> norm_num
-    | 4 => simp [OMA.a207168_ha, OMA.a207168_v1, OMA.a207168_v2, OMA.a207168_v3, OMA.a207168_v4, OMA.a207168_v5, OMA.a207168_v6] <;> norm_num
-    | 5 => simp [OMA.a207168_ha, OMA.a207168_v1, OMA.a207168_v2, OMA.a207168_v3, OMA.a207168_v4, OMA.a207168_v5, OMA.a207168_v6] <;> norm_num
-    | 6 => simp [OMA.a207168_ha, OMA.a207168_v1, OMA.a207168_v2, OMA.a207168_v3, OMA.a207168_v4, OMA.a207168_v5, OMA.a207168_v6] <;> norm_num
-    | (m + 7) =>
-      have s1 : m + 7 - 1 = m + 6 := by omega
-      have s2 : m + 7 - 2 = m + 5 := by omega
-      have s3 : m + 7 - 3 = m + 4 := by omega
-      have s4 : m + 7 - 4 = m + 3 := by omega
-      have s5 : m + 7 - 5 = m + 2 := by omega
-      have c0 : (0 : ℕ) ≤ m + 7 := by omega
-      have c1 : (1 : ℕ) ≤ m + 7 := by omega
-      have c2 : (2 : ℕ) ≤ m + 7 := by omega
-      have c3 : (3 : ℕ) ≤ m + 7 := by omega
-      have c4 : (4 : ℕ) ≤ m + 7 := by omega
-      have c5 : (5 : ℕ) ≤ m + 7 := by omega
-      have z0 : ¬ (m + 7 < 1) := by omega
-      have z1 : ¬ (m + 6 < 1) := by omega
-      have z2 : ¬ (m + 5 < 1) := by omega
-      have z3 : ¬ (m + 4 < 1) := by omega
-      have z4 : ¬ (m + 3 < 1) := by omega
-      have z5 : ¬ (m + 2 < 1) := by omega
-      have y1 : ¬ (m + 7 - 1 = 0) := by omega
-      have y2 : ¬ (m + 7 - 2 = 0) := by omega
-      have y3 : ¬ (m + 7 - 3 = 0) := by omega
-      have y4 : ¬ (m + 7 - 4 = 0) := by omega
-      have y5 : ¬ (m + 7 - 5 = 0) := by omega
-      have hr := OMA.a207168_recq m
-      simp only [s1, s2, s3, s4, s5, c0, c1, c2, c3, c4, c5, z0, z1, z2, z3, z4, z5, y1, y2, y3, y4, y5, if_true, if_false, Nat.sub_zero, OMA.a207168_ha]
-      first | linarith | (simp; linarith)
-  · intro n hn
-    rcases Nat.lt_or_ge n 7 with hlt | hge
-    · interval_cases n
-      · norm_num [OMA.a207168_ha, OMA.a207168_v1, OMA.a207168_v2, OMA.a207168_v3, OMA.a207168_v4, OMA.a207168_v5, OMA.a207168_v6]
-    · obtain ⟨m, rfl⟩ : ∃ m, n = m + 7 := ⟨n - 7, by omega⟩
-      rw [show m + 7 - 1 = m + 6 by omega, show m + 7 - 2 = m + 5 by omega, show m + 7 - 3 = m + 4 by omega, show m + 7 - 4 = m + 3 by omega, show m + 7 - 5 = m + 2 by omega]
-      have hr := OMA.a207168_recq m
-      simp only [OMA.a207168_ha]
-      linarith
+  have ha1 : OMA.S_oeis_a207168.a 1 = 28 := a_one_eq
+  have ha2 : OMA.S_oeis_a207168.a 2 = 784 := by
+    rw [a_add_two_eq_sum_iter 0 (by simp [v0L])]
+    simp [sum_v0L]
+  have ha3 : OMA.S_oeis_a207168.a 3 = 3808 := by
+    rw [a_add_two_eq_sum_iter 1 (length_stepL _)]
+    simp [step0_eq, sum_c1L]
+  have ha4 : OMA.S_oeis_a207168.a 4 = 11452 := by
+    rw [a_add_two_eq_sum_iter 2 (by rw [Function.iterate_succ_apply']; exact length_stepL _)]
+    simp [step0_eq, step1_eq, sum_c2L]
+  have ha5 : OMA.S_oeis_a207168.a 5 = 26908 := by
+    rw [a_add_two_eq_sum_iter 3 (by rw [Function.iterate_succ_apply']; exact length_stepL _)]
+    simp [step0_eq, step1_eq, step2_eq, sum_c3L]
+  have ha6 : OMA.S_oeis_a207168.a 6 = 54208 := by
+    rw [a_add_two_eq_sum_iter 4 (by rw [Function.iterate_succ_apply']; exact length_stepL _)]
+    simp [step0_eq, step1_eq, step2_eq, step3_eq, sum_c4L]
+  have hrec : ∀ n : ℕ, 6 ≤ n →
+      (OMA.S_oeis_a207168.a n : ℚ) =
+        5 * OMA.S_oeis_a207168.a (n - 1) - 10 * OMA.S_oeis_a207168.a (n - 2) +
+          10 * OMA.S_oeis_a207168.a (n - 3) - 5 * OMA.S_oeis_a207168.a (n - 4) +
+            OMA.S_oeis_a207168.a (n - 5) := by
+    intro n hn
+    rcases eq_or_lt_of_le hn with rfl | hgt
+    · norm_num [ha1, ha2, ha3, ha4, ha5, ha6]
+    · obtain ⟨k, rfl⟩ : ∃ k, n = k + 7 := ⟨n - 7, by omega⟩
+      have hentry : ∀ u v : Fin 28, (M ^ (k + 5)) u v =
+          5 * (M ^ (k + 4)) u v - 10 * (M ^ (k + 3)) u v +
+            10 * (M ^ (k + 2)) u v - 5 * (M ^ (k + 1)) u v + (M ^ k) u v := by
+        intro u v
+        have hrecM := congrFun (congrFun (M_pow_five_rec k) u) v
+        simp only [Matrix.add_apply, Matrix.sub_apply, Matrix.smul_apply] at hrecM
+        simp only [nsmul_eq_mul, Nat.cast_ofNat] at hrecM
+        exact hrecM
+      have hM : ∑ u : Fin 28, ∑ v : Fin 28, (M ^ (k + 5)) u v =
+          5 * ∑ u : Fin 28, ∑ v : Fin 28, (M ^ (k + 4)) u v -
+            10 * ∑ u : Fin 28, ∑ v : Fin 28, (M ^ (k + 3)) u v +
+            10 * ∑ u : Fin 28, ∑ v : Fin 28, (M ^ (k + 2)) u v -
+            5 * ∑ u : Fin 28, ∑ v : Fin 28, (M ^ (k + 1)) u v +
+            ∑ u : Fin 28, ∑ v : Fin 28, (M ^ k) u v := by
+        simp only [hentry, Finset.sum_add_distrib, Finset.sum_sub_distrib, ← Finset.mul_sum]
+      have hint : OMA.S_oeis_a207168.a (k + 7) =
+          5 * OMA.S_oeis_a207168.a (k + 6) - 10 * OMA.S_oeis_a207168.a (k + 5) +
+            10 * OMA.S_oeis_a207168.a (k + 4) - 5 * OMA.S_oeis_a207168.a (k + 3) +
+              OMA.S_oeis_a207168.a (k + 2) := by
+        have hsum := congrArg (28 * ·) hM
+        simp only [mul_add, mul_sub, mul_left_comm (28 : ℤ)] at hsum
+        rw [← a_add_two_eq (k + 5), ← a_add_two_eq (k + 4), ← a_add_two_eq (k + 3),
+          ← a_add_two_eq (k + 2), ← a_add_two_eq (k + 1), ← a_add_two_eq k] at hsum
+        linarith
+      simp only [show k + 7 - 1 = k + 6 by omega, show k + 7 - 2 = k + 5 by omega,
+        show k + 7 - 3 = k + 4 by omega, show k + 7 - 4 = k + 3 by omega,
+        show k + 7 - 5 = k + 2 by omega]
+      exact_mod_cast hint
+  refine ⟨?_, hrec⟩
+  let S : PowerSeries ℚ :=
+    PowerSeries.mk fun n => if n < 1 then 0 else (OMA.S_oeis_a207168.a n : ℚ)
+  have hS_mul : S * ((1 - PowerSeries.X) ^ 5 : PowerSeries ℚ) =
+      S - PowerSeries.C 5 * (PowerSeries.X ^ 1 * S) +
+        PowerSeries.C 10 * (PowerSeries.X ^ 2 * S) -
+        PowerSeries.C 10 * (PowerSeries.X ^ 3 * S) +
+        PowerSeries.C 5 * (PowerSeries.X ^ 4 * S) -
+        PowerSeries.X ^ 5 * S := by
+    simp only [map_ofNat, pow_one]
+    ring
+  have hRHS : 28 * PowerSeries.X * (1 + 23 * PowerSeries.X + 6 * PowerSeries.X ^ 2 -
+      PowerSeries.X ^ 3 + PowerSeries.X ^ 4) =
+      (PowerSeries.C 28 * PowerSeries.X ^ 1 + PowerSeries.C 644 * PowerSeries.X ^ 2 +
+        PowerSeries.C 168 * PowerSeries.X ^ 3 - PowerSeries.C 28 * PowerSeries.X ^ 4 +
+        PowerSeries.C 28 * PowerSeries.X ^ 5 : PowerSeries ℚ) := by
+    simp only [map_ofNat, pow_one]
+    ring
+  change S * ((1 - PowerSeries.X) ^ 5 : PowerSeries ℚ) = _
+  rw [hS_mul, hRHS]
+  ext n
+  simp only [map_sub, map_add, PowerSeries.coeff_C_mul, PowerSeries.coeff_X_pow_mul',
+    PowerSeries.coeff_X_pow, S, PowerSeries.coeff_mk, mul_ite, mul_one, mul_zero]
+  rcases (show n = 0 ∨ n = 1 ∨ n = 2 ∨ n = 3 ∨ n = 4 ∨ n = 5 ∨ 6 ≤ n by omega) with
+    rfl | rfl | rfl | rfl | rfl | rfl | hn6
+  · norm_num
+  · norm_num [ha1]
+  · norm_num [ha1, ha2]
+  · norm_num [ha1, ha2, ha3]
+  · norm_num [ha1, ha2, ha3, ha4]
+  · norm_num [ha1, ha2, ha3, ha4, ha5]
+  · have hr := hrec n hn6
+    simp only [show ¬ n < 1 by omega, show 1 ≤ n by omega, show 2 ≤ n by omega,
+      show 3 ≤ n by omega, show 4 ≤ n by omega, show 5 ≤ n by omega,
+      show ¬ (n - 1 < 1) by omega, show ¬ (n - 2 < 1) by omega, show ¬ (n - 3 < 1) by omega,
+      show ¬ (n - 4 < 1) by omega, show ¬ (n - 5 < 1) by omega, ↓reduceIte]
+    split_ifs <;> try omega
+    linear_combination hr
+
+end Proof_oeis_a207168
